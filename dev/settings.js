@@ -114,6 +114,7 @@ window.installSettingsSections=({page,generalContent,accountCards=[]})=>{
         'Automation: '+(rules.enabled?'Enabled':'Disabled'),
         'Pause: '+(rules.paused?(rules.pause_until?'Until '+new Date(rules.pause_until*1000).toLocaleString('en-GB',{timeZone:'Europe/London'}):'Until resumed'):'Off'),
         'Follow Smart Dispatch: '+(rules.follow_dispatch?'On':'Off'),
+        'Rolling 24-hour schedule: '+(rules.rolling_schedule?'On':'Off'),
         'Dispatch charge target: '+(rules.dispatch_soc_enabled?rules.dispatch_soc+'%':'100%'),
         'Charge at import price: '+(rules.charge_price_enabled?'At or below '+rules.charge_price_p+' p/kWh':'Off'),
         'Weekly charge: '+(rules.weekly_charge?schedule('charge'):'Off'),

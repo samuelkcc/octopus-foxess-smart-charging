@@ -18,3 +18,4 @@ time_t sc_timestamp(const char *value);
 cJSON *sc_automation_plan(const cJSON *rules, const cJSON *dispatches, const cJSON *import_rates,
                           const cJSON *export_rates, const cJSON *manual, time_t now, double soc);
 bool sc_plan_matches(const cJSON *wanted, const cJSON *actual);
+bool sc_plan_group_programmed(const cJSON *wanted, const cJSON *actual, int start);

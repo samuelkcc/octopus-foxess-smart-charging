@@ -132,6 +132,34 @@ window.installSharedConnections = ({grid,account,service,worker,extras=[]}) => {
     const time=value=>value?new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}).format(new Date(value*1000)):'Not received';
     const clock=(h,m)=>String(h).padStart(2,'0')+':'+String(m).padStart(2,'0');
     const periodKeys=new Map();
+    function dayPlan(state){
+      const panel=$('esp-day-plan-panel');
+      panel.hidden=!state.rules?.rolling_schedule;
+      if(panel.hidden)return;
+      const key=JSON.stringify([state.day_plan,state.day_plan_ends_at,state.next_day_confirmed]);
+      if(periodKeys.get('day-plan')===key)return;
+      periodKeys.set('day-plan',key);
+      const parent=$('esp-day-plan'), heading=$('esp-day-plan-heading');
+      const date=state.day_plan_ends_at?new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',day:'numeric',month:'short'}).format(new Date((state.day_plan_ends_at-60)*1000)):'';
+      heading.textContent='24-hour plan'+(date?' · '+date:'')+' · UK time';
+      parent.replaceChildren();
+      if(!state.day_plan?.length){
+        parent.append(make('p','','Waiting for the worker to plan the day.'));
+        $('esp-midnight-load').textContent='';
+        return;
+      }
+      for(const row of state.day_plan){
+        const div=make('div','overview-schedule-row'), label=make('span');
+        const mode={ForceCharge:'Force Charge',ForceDischarge:'Force Discharge',SelfUse:'Self-Use'}[row.workMode];
+        const end=row.endHour===23&&row.endMinute===59?'24:00':clock(row.endHour,row.endMinute);
+        label.append(make('strong','',mode+(row.priority===4?' · includes Smart Dispatch':'')),
+          make('small','',clock(row.startHour,row.startMinute)+'–'+end));
+        const status={confirmed:'REST confirmed',pending:'Awaiting readback',queued:'Queued',elapsed:'Elapsed'};
+        div.append(label,make('span','overview-schedule-tag',status[row.status]||'Pending'));
+        parent.append(div);
+      }
+      $('esp-midnight-load').textContent=state.next_day_confirmed?'Next midnight period: REST confirmed.':'Next midnight period: pending.';
+    }
     function periods(id,rows,dispatch,known){
       const key=JSON.stringify([rows,known,D.state()?.confirmed,D.state()?.revision,Math.floor(Date.now()/60000)]);
       if(periodKeys.get(id)===key)return;periodKeys.set(id,key);
@@ -168,7 +196,7 @@ window.installSharedConnections = ({grid,account,service,worker,extras=[]}) => {
       D.syncPauseSwitch(pauseState);D.syncPauseBanner(pauseState);
       for(const name of ['octopus','foxess']){const interval=state.rules?.[name==='octopus'?'octopus_seconds':'foxess_seconds']||60,remaining=Math.max(0,(state[name+'_next']||state.now)-state.now);const pending=state[name+'_refresh_pending']===true,error=Boolean(D.serviceError(name)),button=$('esp-service-'+name);$('esp-ring-'+name).dataset.state=error?'error':pending?'updating':state[name+'_http']===200?'ok':'waiting';button.classList.toggle('has-warning',error);button.disabled=pending&&!error;button.setAttribute('aria-busy',String(pending));button.setAttribute('aria-label',(name==='octopus'?'Octopus Energy':'FoxESS')+': '+(error?'Review update problem':pending?'Reading API':'Reload API data'));button.title=error?D.serviceMessage(name):pending?'API refresh queued. Waiting for the service cooldown.':'Reload API data';$('esp-progress-'+name).style.strokeDashoffset=String(Math.min(100,remaining/interval*100));}
       const paused=state.rules?.paused,enabled=state.rules?.enabled;
-      $('protection-state').textContent=paused?(state.write_inflight?'Pausing…':'Paused'):!enabled?'Automation disabled':state.confirmed?'REST confirmed':state.partial?'Partial schedule':'Confirmation pending';
+      $('protection-state').textContent=paused?(state.write_inflight?'Pausing…':'Paused'):!enabled?'Automation disabled':state.confirmed?'REST confirmed':state.partial?(state.rules?.rolling_schedule?'Periods queued':'Partial schedule'):'Confirmation pending';
       $('protection-state').dataset.state=paused||!enabled?'waiting':state.confirmed?'good':state.partial?'error':'waiting';
       $('protection-message').textContent=state.control_status||'Waiting for the background worker';
       $('esp-control-summary').textContent=state.control_status||'';
@@ -182,6 +210,7 @@ window.installSharedConnections = ({grid,account,service,worker,extras=[]}) => {
       $('overview-battery-soc').textContent=Number.isFinite(readings.soc)?readings.soc.toFixed(0)+'%':'—';
       const active=(state.groups||[]).filter(row=>![false,0,'0'].includes(row.enable)&&!(row.workMode==='SelfUse'&&row.startHour===0&&row.startMinute===0&&row.endHour===0&&row.endMinute===0));
       periods('overview-dynamic-schedules',state.dispatches,true,state.dispatch_valid);periods('overview-fox-schedules',active,false,state.schedule_at>0);periods('esp-full-schedule',active,false,state.schedule_at>0);
+      dayPlan(state);
       $('esp-confirmed-at').textContent='Official REST read: '+time(state.schedule_at)+(state.confirmed_at?' · Last confirmed: '+time(state.confirmed_at):'');
       const now=state.now||Date.now()/1000;
       for(const name of ['import','export']){const rows=state[name+'_rates']||[],rate=rows.find(row=>row.start<=now&&now<row.end);$('next-'+name+'-price').textContent=rate?window.priceDisplay.number(rate.value):'—';}

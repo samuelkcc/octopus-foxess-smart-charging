@@ -71,6 +71,38 @@ cJSON *sc_cloud_read(const sc_config_t *config,bool fox,const char *path,const c
 }
 static void step(int seconds){wall+=seconds;ticks+=(int64_t)seconds*1000000;sc_config_t config={0};strcpy(config.account,"A-TEST");sc_runtime_tick(&config,true);}
 static cJSON *rules(void){cJSON *s=sc_runtime_state(),*r=cJSON_Duplicate(cJSON_GetObjectItem(s,"rules"),true);cJSON_Delete(s);return r;}
+static void rolling_test(void) {
+ wall=sc_timestamp("2026-12-01T09:44:00Z");
+ cJSON_Delete(new_dispatch);
+ new_dispatch=cJSON_Parse("[{\"startDt\":\"2026-12-01T12:11:00Z\",\"endDt\":\"2026-12-01T12:53:00Z\"},"
+                          "{\"startDt\":\"2026-12-01T16:08:00Z\",\"endDt\":\"2026-12-01T16:49:00Z\"}]");
+ cJSON *r=rules();
+ cJSON_SetBoolValue(cJSON_GetObjectItem(r,"enabled"),true);
+ cJSON_SetBoolValue(cJSON_GetObjectItem(r,"weekly_charge"),true);
+ cJSON_SetBoolValue(cJSON_GetObjectItem(r,"rolling_schedule"),true);
+ assert(sc_runtime_update(r));cJSON_Delete(r);
+ step(60);step(60);
+ assert(writes==1 && cJSON_GetArraySize(inverter)==5);
+ cJSON *state=sc_runtime_state(), *plan=cJSON_GetObjectItem(state,"day_plan");
+ assert(cJSON_GetArraySize(plan)==7 && cJSON_IsTrue(cJSON_GetObjectItem(state,"partial")));
+ assert(!cJSON_IsTrue(cJSON_GetObjectItem(state,"confirmed")));
+ assert(!strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(plan,1),"status")->valuestring,"confirmed"));
+ assert(!strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(plan,6),"status")->valuestring,"queued"));
+ cJSON_Delete(state);
+ while (wall<sc_timestamp("2026-12-01T12:00:00Z")) step(60);
+ assert(writes==2 && cJSON_GetArraySize(inverter)==5);
+ state=sc_runtime_state();plan=cJSON_GetObjectItem(state,"day_plan");
+ assert(cJSON_IsTrue(cJSON_GetObjectItem(state,"confirmed")));
+ assert(!strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(plan,6),"status")->valuestring,"confirmed"));
+ cJSON_Delete(state);
+ r=rules();cJSON_SetBoolValue(cJSON_GetObjectItem(r,"paused"),true);assert(sc_runtime_update(r));cJSON_Delete(r);
+ step(60);assert(writes==2);
+ state=sc_runtime_state();
+ assert(cJSON_GetArraySize(cJSON_GetObjectItem(state,"day_plan"))==7);
+ assert(!cJSON_IsTrue(cJSON_GetObjectItem(state,"confirmed")));
+ cJSON_Delete(state);
+ puts("Rolling worker: fresh readback, queue refill at boundary, five-period cap and Pause passed.");
+}
 static void one_off_test(void){
  cJSON_Delete(new_dispatch);
  new_dispatch=cJSON_CreateArray();
@@ -122,6 +154,7 @@ int main(int argc,char **argv){fixed_tariff=argc>1&&!strcmp(argv[1],"fixed");set
  if(!legacy_mode&&!deployment_mode){cJSON *r=sc_rules_default();stored_rules=cJSON_PrintUnformatted(r);cJSON_Delete(r);}
  sc_runtime_init();assert(!sc_runtime_claim_octopus_setup());
  if(argc>1&&!strcmp(argv[1],"one-off")){one_off_test();return 0;}
+ if(argc>1&&!strcmp(argv[1],"rolling")){rolling_test();return 0;}
  if(deployment_mode){
   sc_config_t c={0};strcpy(c.account,"A-TEST");
   sc_runtime_tick(&c,false);assert(!sc_runtime_enabled()&&!writes&&!stored_rules);

@@ -13,8 +13,84 @@ static int target(const cJSON *g){return cJSON_GetObjectItem(cJSON_GetObjectItem
 static long allocation_index,fail_at;
 static void *fault_malloc(size_t size){if(++allocation_index==fail_at)return NULL;return malloc(size);}
 static void fault_free(void *value){free(value);}
+static void rolling_plan_test(void) {
+    cJSON *rules = sc_rules_default(), *empty = cJSON_CreateArray();
+    boolean(rules, "rolling_schedule", true);
+    boolean(rules, "weekly_charge", true);
+    time_t now = sc_timestamp("2026-12-01T09:45:00Z");
+    cJSON *plan = sc_automation_plan(rules, empty, empty, empty, NULL, now, NAN);
+    const cJSON *rows = cJSON_GetObjectItem(plan, "day_plan");
+    assert(cJSON_GetArraySize(rows) == 3 && !strcmp(cJSON_GetObjectItem(at(plan, 600), "workMode")->valuestring, "SelfUse"));
+    assert(at(plan, 0) && at(plan, 1439) && cJSON_IsTrue(cJSON_GetObjectItem(plan, "midnight_preloaded")));
+    cJSON *actual = cJSON_Duplicate(groups(plan), true);
+    cJSON *remaining_mode = cJSON_Parse("{\"isRemainMode\":true,\"workMode\":\"SelfUse\",\"startHour\":0,\"startMinute\":0,\"endHour\":23,\"endMinute\":59}");
+    cJSON_AddItemToArray(actual, remaining_mode);
+    assert(sc_plan_matches(groups(plan), actual));
+    assert(!sc_plan_group_programmed(remaining_mode, actual, 0));
+    cJSON_Delete(actual);
+    cJSON_Delete(plan);
+
+    cJSON *dispatch = cJSON_Parse(
+        "[{\"startDt\":\"2026-12-01T12:11:00Z\",\"endDt\":\"2026-12-01T12:53:00Z\"},"
+         "{\"startDt\":\"2026-12-01T16:08:00Z\",\"endDt\":\"2026-12-01T16:49:00Z\"}]");
+    plan = sc_automation_plan(rules, dispatch, empty, empty, NULL, now, NAN);
+    assert(cJSON_GetArraySize(cJSON_GetObjectItem(plan, "day_plan")) == 7);
+    assert(cJSON_GetArraySize(groups(plan)) == 5 && cJSON_IsTrue(cJSON_GetObjectItem(plan, "partial")));
+    assert(!at(plan, 1410) && target(at(plan, 720)) == 100 && target(at(plan, 960)) == 100);
+    cJSON_Delete(plan);
+    now = sc_timestamp("2026-12-01T12:00:00Z");
+    plan = sc_automation_plan(rules, dispatch, empty, empty, NULL, now, 100);
+    assert(cJSON_GetArraySize(groups(plan)) == 5 && !cJSON_IsTrue(cJSON_GetObjectItem(plan, "partial")));
+    assert(at(plan, 1410) && target(at(plan, 720)) == 100);
+    cJSON_Delete(plan);
+    cJSON_Delete(dispatch);
+
+    boolean(rules, "dispatch_soc_enabled", true);
+    number(rules, "dispatch_soc", 90);
+    dispatch = cJSON_Parse("[{\"startDt\":\"2026-12-01T22:45:00Z\",\"endDt\":\"2026-12-02T00:35:00Z\"}]");
+    now = sc_timestamp("2026-12-01T22:00:00Z");
+    plan = sc_automation_plan(rules, dispatch, empty, empty, NULL, now, NAN);
+    assert(cJSON_IsTrue(cJSON_GetObjectItem(plan, "midnight_preloaded")));
+    assert(target(at(plan, 0)) == 90 && target(at(plan, 59)) == 90 && target(at(plan, 60)) == 100);
+    assert(target(at(plan, 1350)) == 90 && target(at(plan, 1439)) == 90);
+    cJSON_Delete(plan);
+    now = sc_timestamp("2026-12-02T00:00:00Z");
+    plan = sc_automation_plan(rules, dispatch, empty, empty, NULL, now, NAN);
+    assert(target(at(plan, 0)) == 90 && target(at(plan, 60)) == 100);
+    assert(!strcmp(cJSON_GetObjectItem(at(plan, 1350), "workMode")->valuestring, "SelfUse"));
+    cJSON_Delete(plan);
+    cJSON_Delete(dispatch);
+
+    boolean(rules, "weekly_charge", false);
+    cJSON *one_off = cJSON_CreateArray(), *slot = cJSON_CreateObject();
+    now = sc_timestamp("2026-12-01T23:45:00Z");
+    cJSON_AddNumberToObject(slot, "start", now - 900);
+    cJSON_AddNumberToObject(slot, "end", now + 2700);
+    cJSON_AddItemToArray(one_off, slot);
+    sc_resume_state_t memory = {0};
+    plan = sc_automation_plan_with_one_off(rules, empty, empty, empty, NULL, one_off, now, NAN, &memory);
+    assert(cJSON_IsTrue(cJSON_GetObjectItem(plan, "midnight_preloaded")));
+    assert(target(at(plan, 0)) == 100 && target(at(plan, 1439)) == 100);
+    cJSON_Delete(plan);
+    cJSON_Delete(one_off);
+
+    cJSON *manual = cJSON_CreateObject();
+    cJSON_AddNumberToObject(manual, "mode", 2);
+    cJSON_AddNumberToObject(manual, "start", 1380);
+    cJSON_AddNumberToObject(manual, "end", 60);
+    cJSON_AddNumberToObject(manual, "expires", sc_timestamp("2026-12-02T01:00:00Z"));
+    plan = sc_automation_plan(rules, empty, empty, empty, manual, sc_timestamp("2026-12-02T00:30:00Z"), NAN);
+    assert(!strcmp(cJSON_GetObjectItem(at(plan, 30), "workMode")->valuestring, "ForceDischarge"));
+    assert(!strcmp(cJSON_GetObjectItem(at(plan, 1410), "workMode")->valuestring, "SelfUse"));
+    cJSON_Delete(plan);
+    cJSON_Delete(manual);
+    cJSON_Delete(empty);
+    cJSON_Delete(rules);
+    puts("Rolling schedule: complete UK day, readback flags, dispatch insertion, refill and midnight preloading passed.");
+}
 int main(void){
  setenv("TZ","GMT0BST,M3.5.0/1,M10.5.0",1);tzset();
+ rolling_plan_test();
  assert(sc_timestamp("2026-11-05T12:00:00Z")==sc_timestamp("2026-11-05T13:00:00+01:00"));
  assert(sc_timestamp("2026-11-06 03:30:00+00:00")==sc_timestamp("2026-11-06T03:30:00Z"));
  assert(sc_timestamp("2026-11-06 05:26:00.000000+00:00")==sc_timestamp("2026-11-06T05:26:00Z"));

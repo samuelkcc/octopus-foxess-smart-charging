@@ -18,7 +18,7 @@ cJSON *sc_rules_default(void) {
         "\"charge_start\":1410,\"charge_end\":330,\"charge_days\":127,\"weekly_discharge\":false,\"discharge_start\":"
         "960,\"discharge_end\":1140,\"discharge_days\":127,\"target_soc\":80,\"charge_soc_enabled\":false,\"dispatch_soc_enabled\":false,"
         "\"dispatch_soc\":80,\"min_soc\":11,\"power_w\":5000,\"auto_resume\":false,\"octopus_seconds\":60,\"foxess_"
-        "seconds\":600,\"history_days\":14,\"history_flash_enabled\":false,\"pause_discharge_dispatch\":true,\"discharge_overrides_charge\":true}");
+        "seconds\":600,\"history_days\":14,\"history_flash_enabled\":false,\"pause_discharge_dispatch\":true,\"discharge_overrides_charge\":true,\"rolling_schedule\":false}");
 }
 bool sc_rules_valid(const cJSON *o) {
     cJSON *defaults = sc_rules_default();
@@ -26,7 +26,8 @@ bool sc_rules_valid(const cJSON *o) {
         cJSON_Delete(defaults);
         return false;
     }
-    bool valid = cJSON_GetArraySize(o) == cJSON_GetArraySize(defaults);
+    int fields = cJSON_GetArraySize(defaults) - !cJSON_HasObjectItem(o, "rolling_schedule");
+    bool valid = cJSON_GetArraySize(o) == fields;
     const cJSON *item;
     cJSON_ArrayForEach(item, o) {
         const cJSON *def = cJSON_GetObjectItemCaseSensitive(defaults, item->string);
@@ -128,7 +129,7 @@ static void fill(cell_t *cells, int start, int end, int mode, int soc, int prior
             cells[i] = (cell_t){mode, soc, priority, source};
 }
 static bool same(cell_t a, cell_t b) { return a.mode == b.mode && a.soc == b.soc && a.priority == b.priority; }
-static void project(cell_t *cells, time_t start, time_t end, time_t now, int mode, int soc, int priority, unsigned source) {
+static void project(cell_t *cells, time_t start, time_t end, time_t now, int mode, int soc, int priority, unsigned source, bool single_day) {
     if (end <= now || start >= now + 86400 || end <= start)
         return;
     struct tm base;
@@ -137,7 +138,7 @@ static void project(cell_t *cells, time_t start, time_t end, time_t now, int mod
     base.tm_min = 0;
     base.tm_sec = 0;
     base.tm_isdst = -1;
-    for (int day = 0; day <= 1; day++) {
+    for (int day = 0; day <= !single_day; day++) {
         struct tm from = base;
         from.tm_mday += day;
         time_t day_start = mktime(&from);
@@ -212,7 +213,7 @@ static void weekly_periods(cell_t *cells, const cJSON *rules, const char *prefix
     }
 }
 static void priced_periods(cell_t *cells, const cJSON *rates, time_t now, double threshold, bool upper, int mode,
-                           int target) {
+                           int target, bool single_day) {
     // Match the Pi tariff adapter: sample each civil half-hour's effective rate.
     struct tm today; localtime_r(&now, &today);
     for (int minute = 0; minute < 1440; minute += 30) {
@@ -226,7 +227,7 @@ static void priced_periods(cell_t *cells, const cJSON *rates, time_t now, double
             if (a <= 0 || start < a || start >= b) continue;
             double value = number(row, "value", NAN);
             if (isfinite(value) && !(upper ? value < threshold : value > threshold))
-                project(cells, start, end, now, mode, target, 1, 1);
+                project(cells, start, end, now, mode, target, 1, 1, single_day);
             break;
         }
     }
@@ -258,11 +259,9 @@ cJSON *sc_automation_plan_stateful(const cJSON *rules, const cJSON *dispatches, 
                           const cJSON *manual, time_t now, double soc, sc_resume_state_t *memory) {
     return sc_automation_plan_with_one_off(rules, dispatches, imports, exports, manual, NULL, now, soc, memory);
 }
-cJSON *sc_automation_plan_with_one_off(const cJSON *rules, const cJSON *dispatches, const cJSON *imports,
-                          const cJSON *exports, const cJSON *manual, const cJSON *one_off, time_t now, double soc,
-                          sc_resume_state_t *memory) {
-    if (!sc_rules_valid(rules) || !sc_dispatch_valid(dispatches))
-        return NULL;
+static cell_t *build_cells(const cJSON *rules, const cJSON *dispatches, const cJSON *imports,
+                           const cJSON *exports, const cJSON *manual, const cJSON *one_off,
+                           time_t now, time_t active_at, double soc, sc_resume_state_t *memory, bool rolling) {
     cell_t *cells = calloc(1440, sizeof(*cells));
     if (!cells)
         return NULL;
@@ -272,30 +271,36 @@ cJSON *sc_automation_plan_with_one_off(const cJSON *rules, const cJSON *dispatch
     if (memory && (now >= memory->until || !flag(rules, "auto_resume"))) *memory = (sc_resume_state_t){0};
     if (flag(rules, "charge_price_enabled"))
         priced_periods(cells, imports, now, number(rules, "charge_price_p", 7), false, 1,
-                       (flag(rules, "charge_soc_enabled") ? number(rules, "target_soc", 80) : 100));
+                       (flag(rules, "charge_soc_enabled") ? number(rules, "target_soc", 80) : 100), rolling);
     suppress(cells, memory, &today);
     if (flag(rules, "weekly_charge"))
         weekly_periods(cells, rules, "charge", &today, 1, (flag(rules, "charge_soc_enabled") ? number(rules, "target_soc", 80) : 100));
     suppress(cells, memory, &today);
     // A manual period is temporary, and Smart Dispatch still has priority.
-    if (number(manual, "expires", 0) > now) {
+    time_t expires = number(manual, "expires", 0);
+    if (expires > now) {
         int a = number(manual, "start", -1), b = number(manual, "end", -1), mode = number(manual, "mode", 0);
         if (a >= 0 && a < 1440 && b >= 0 && b < 1440 && a != b && mode >= 0 && mode <= 2) {
-            if (a < b)
-                fill(cells, a, b, mode, mode == 2 ? number(rules, "min_soc", 11) : (flag(rules, "charge_soc_enabled") ? number(rules, "target_soc", 80) : 100), 2, 4);
-            else {
-                fill(cells, a, 1440, mode, mode == 2 ? number(rules, "min_soc", 11) : (flag(rules, "charge_soc_enabled") ? number(rules, "target_soc", 80) : 100),
-                     2, 4);
-                fill(cells, 0, b, mode, mode == 2 ? number(rules, "min_soc", 11) : (flag(rules, "charge_soc_enabled") ? number(rules, "target_soc", 80) : 100), 2, 4);
+            if (rolling && mode == 0) mode = 3;
+            int target = mode == 2 ? number(rules, "min_soc", 11) :
+                         flag(rules, "charge_soc_enabled") ? number(rules, "target_soc", 80) : 100;
+            struct tm expiry_day;
+            localtime_r(&expires, &expiry_day);
+            bool expires_today = expiry_day.tm_year == today.tm_year && expiry_day.tm_yday == today.tm_yday;
+            if (a < b) {
+                if (!rolling || expires_today) fill(cells, a, b, mode, target, 2, 4);
+            } else {
+                if (!rolling || !expires_today) fill(cells, a, 1440, mode, target, 2, 4);
+                if (!rolling || expires_today) fill(cells, 0, b, mode, target, 2, 4);
             }
         }
     }
     const cJSON *row;
     cJSON_ArrayForEach(row, one_off) {
         time_t start = number(row, "start", 0), end = number(row, "end", 0);
-        if (start > 0 && start <= now && now < end) {
+        if (start > 0 && start <= active_at && now < end) {
             project(cells, start, end, now, 1,
-                    flag(rules, "charge_soc_enabled") ? number(rules, "target_soc", 80) : 100, 3, 16);
+                    flag(rules, "charge_soc_enabled") ? number(rules, "target_soc", 80) : 100, 3, 16, rolling);
         }
     }
     if (flag(rules, "follow_dispatch"))
@@ -307,7 +312,7 @@ cJSON *sc_automation_plan_with_one_off(const cJSON *rules, const cJSON *dispatch
             if (end <= now || start > now + 86400)
                 continue;
             project(cells, start, end, now, 1,
-                    flag(rules, "dispatch_soc_enabled") ? number(rules, "dispatch_soc", 100) : 100, 4, 8);
+                    flag(rules, "dispatch_soc_enabled") ? number(rules, "dispatch_soc", 100) : 100, 4, 8, rolling);
         }
     // Match the Pi resolver: discharging replaces ordinary charging by default,
     // while the two explicit safeguard preferences control charge conflicts.
@@ -316,7 +321,7 @@ cJSON *sc_automation_plan_with_one_off(const cJSON *rules, const cJSON *dispatch
     if (flag(rules, "weekly_discharge"))
         weekly_periods(discharge, rules, "discharge", &today, 2, number(rules, "min_soc", 11));
     if (flag(rules, "discharge_price_enabled"))
-        priced_periods(discharge, exports, now, number(rules, "discharge_price_p", 30), true, 2, number(rules, "min_soc", 11));
+        priced_periods(discharge, exports, now, number(rules, "discharge_price_p", 30), true, 2, number(rules, "min_soc", 11), rolling);
     for (int i = 0; i < 1440; i++) if (discharge[i].mode && cells[i].priority != 2 && cells[i].priority != 3) {
         bool protect = cells[i].mode == 1 &&
             ((cells[i].priority == 4 && flag(rules, "pause_discharge_dispatch")) || !flag(rules, "discharge_overrides_charge"));
@@ -336,15 +341,18 @@ cJSON *sc_automation_plan_with_one_off(const cJSON *rules, const cJSON *dispatch
         memory->until = active.source == 2 ? weekly_until(rules, &today, now) : civil_time(&until);
         suppress(cells, memory, &today);
     }
-    cJSON *out = cJSON_CreateObject(), *all = cJSON_CreateArray(), *groups = cJSON_CreateArray();
-    int dispatch_count = 0;
-    if (!out || !all || !groups) {
-        free(cells);
-        cJSON_Delete(out);
-        cJSON_Delete(all);
-        cJSON_Delete(groups);
-        return NULL;
-    }
+    if (rolling)
+        for (int minute = 0; minute < 1440; minute++)
+            if (!cells[minute].mode || cells[minute].mode == 3) {
+                cells[minute].mode = 3;
+                cells[minute].soc = 0;
+            }
+    return cells;
+}
+
+static cJSON *make_groups(const cell_t *cells, const cJSON *rules) {
+    cJSON *all = cJSON_CreateArray();
+    if (!all) return NULL;
     for (int from = 0; from < 1440;) {
         int end = from + 1;
         while (end < 1440 && cells[from].mode == cells[end].mode && cells[from].soc == cells[end].soc)
@@ -360,44 +368,152 @@ cJSON *sc_automation_plan_with_one_off(const cJSON *rules, const cJSON *dispatch
                             cJSON_AddNumberToObject(g, "startMinute", from % 60) &&
                             cJSON_AddNumberToObject(g, "endHour", end == 1440 ? 23 : end / 60) &&
                             cJSON_AddNumberToObject(g, "endMinute", end == 1440 ? 59 : end % 60) &&
-                            cJSON_AddStringToObject(g, "workMode", cell.mode == 1 ? "ForceCharge" : "ForceDischarge");
-            cJSON *extra = complete ? cJSON_AddObjectToObject(g, "extraParam") : NULL;
-            complete = complete && extra &&
-                       cJSON_AddNumberToObject(extra, "minSocOnGrid", number(rules, "min_soc", 11)) &&
-                       cJSON_AddNumberToObject(extra, "fdPwr", number(rules, "power_w", 5000)) &&
-                       cJSON_AddNumberToObject(extra, "fdSoc", cell.soc) &&
-                       cJSON_AddNumberToObject(g, "priority", cell.priority);
-            if (!complete || !cJSON_AddItemToArray(all, g)) {
-                cJSON_Delete(g);
-                goto allocation_failed;
+                            cJSON_AddStringToObject(g, "workMode",
+                                cell.mode == 3 ? "SelfUse" : cell.mode == 1 ? "ForceCharge" : "ForceDischarge");
+            if (complete && cell.mode != 3) {
+                cJSON *extra = cJSON_AddObjectToObject(g, "extraParam");
+                complete = extra &&
+                           cJSON_AddNumberToObject(extra, "minSocOnGrid", number(rules, "min_soc", 11)) &&
+                           cJSON_AddNumberToObject(extra, "fdPwr", number(rules, "power_w", 5000)) &&
+                           cJSON_AddNumberToObject(extra, "fdSoc", cell.soc);
             }
-            if (cell.priority == 4)
-                dispatch_count++;
+            if (!complete || !cJSON_AddNumberToObject(g, "priority", cell.priority) || !cJSON_AddItemToArray(all, g)) {
+                cJSON_Delete(g);
+                cJSON_Delete(all);
+                return NULL;
+            }
         }
         from = end;
     }
-    int total = cJSON_GetArraySize(all);
+    return all;
+}
+
+static int group_start(const cJSON *group) {
+    return number(group, "startHour", 0) * 60 + number(group, "startMinute", 0);
+}
+
+static int group_end(const cJSON *group) {
+    int end = number(group, "endHour", 0) * 60 + number(group, "endMinute", 0);
+    return end == 1439 ? 1440 : end;
+}
+
+static bool append_programmed(cJSON *groups, const cJSON *row, int start) {
+    cJSON *copy = cJSON_Duplicate(row, true);
+    if (!copy) return false;
+    cJSON_DeleteItemFromObjectCaseSensitive(copy, "priority");
+    cJSON_DeleteItemFromObjectCaseSensitive(copy, "end_at");
+    cJSON_DeleteItemFromObjectCaseSensitive(copy, "programmed_start");
+    cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(copy, "startHour"), (start / 60));
+    cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(copy, "startMinute"), (start % 60));
+    if (cJSON_AddItemToArray(groups, copy)) return true;
+    cJSON_Delete(copy);
+    return false;
+}
+
+static bool plan_matches_group(const cJSON *wanted, const cJSON *actual, int start);
+
+static time_t end_of_group(const struct tm *day, int end) {
+    struct tm local = *day;
+    local.tm_mday += end / 1440;
+    local.tm_hour = end % 1440 / 60;
+    local.tm_min = end % 60;
+    local.tm_sec = 0;
+    local.tm_isdst = -1;
+    time_t first = civil_time(&local);
+    // The schedule applies during both occurrences of a repeated clock hour.
+    struct tm then, repeat;
+    localtime_r(&first, &then);
+    time_t second = first + 3600;
+    localtime_r(&second, &repeat);
+    return repeat.tm_yday == then.tm_yday && repeat.tm_hour == then.tm_hour &&
+           repeat.tm_min == then.tm_min ? second : first;
+}
+
+static bool select_rolling(cJSON *out, cJSON *groups, cJSON *today_rows, const cJSON *tomorrow_rows,
+                           const struct tm *today, time_t now) {
+    int current = today->tm_hour * 60 + today->tm_min;
+    time_t midnight = end_of_group(today, 1440), boundary = midnight;
+    int upcoming = 0, tomorrow_end = 0, next_count = 0;
+    const cJSON *next_day[5];
+    cJSON *row;
+    cJSON_ArrayForEach(row, today_rows) {
+        time_t end = end_of_group(today, group_end(row));
+        if (end > now && end < boundary) boundary = end;
+        if (!cJSON_AddNumberToObject(row, "end_at", end)) return false;
+        if (end > now) upcoming++;
+    }
+    // Tomorrow is safe to pre-arm once those clock times have passed today,
+    // including any repeated occurrence on a clock-change day.
+    cJSON_ArrayForEach(row, tomorrow_rows) {
+        int end = group_end(row);
+        if (upcoming + next_count >= 5 || end > current || end_of_group(today, end) > now) break;
+        next_day[next_count++] = row;
+        tomorrow_end = end;
+    }
+    cJSON_ArrayForEach(row, today_rows) {
+        if (number(row, "end_at", 0) <= now || cJSON_GetArraySize(groups) == 5) continue;
+        int start = group_start(row);
+        // Only a wall-clock range that has already elapsed can be reused.
+        if (start < tomorrow_end) start = tomorrow_end;
+        if (!append_programmed(groups, row, start) ||
+            !cJSON_AddNumberToObject(row, "programmed_start", start)) return false;
+        upcoming--;
+    }
+    for (int i = 0; i < next_count; i++)
+        if (!append_programmed(groups, next_day[i], group_start(next_day[i]))) return false;
+    const cJSON *midnight_row = cJSON_GetArrayItem(tomorrow_rows, 0), *selected;
+    bool midnight_preloaded = false;
+    cJSON_ArrayForEach(selected, groups)
+        if (plan_matches_group(midnight_row, selected, 0)) midnight_preloaded = true;
+    return cJSON_AddBoolToObject(out, "partial", upcoming > 0) &&
+           cJSON_AddNumberToObject(out, "boundary", boundary) &&
+           cJSON_AddBoolToObject(out, "midnight_preloaded", midnight_preloaded) &&
+           cJSON_AddNumberToObject(out, "day_ends_at", midnight);
+}
+
+cJSON *sc_automation_plan_with_one_off(const cJSON *rules, const cJSON *dispatches, const cJSON *imports,
+                          const cJSON *exports, const cJSON *manual, const cJSON *one_off, time_t now, double soc,
+                          sc_resume_state_t *memory) {
+    if (!sc_rules_valid(rules) || !sc_dispatch_valid(dispatches)) return NULL;
+    bool rolling = flag(rules, "rolling_schedule");
+    cell_t *cells = build_cells(rules, dispatches, imports, exports, manual, one_off, now, now, soc, memory, rolling);
+    if (!cells) return NULL;
+    cJSON *all = make_groups(cells, rules);
+    free(cells);
+    cJSON *out = cJSON_CreateObject(), *groups = cJSON_CreateArray(), *tomorrow_rows = NULL;
+    if (!out || !all || !groups) goto allocation_failed;
+    struct tm today;
+    localtime_r(&now, &today);
+    int current = today.tm_hour * 60 + today.tm_min;
+    if (rolling) {
+        sc_resume_state_t preview = memory ? *memory : (sc_resume_state_t){0};
+        cells = build_cells(rules, dispatches, imports, exports, manual, one_off, end_of_group(&today, 1440),
+                            now, NAN, &preview, true);
+        if (!cells) goto allocation_failed;
+        tomorrow_rows = make_groups(cells, rules);
+        free(cells);
+        if (!tomorrow_rows || !select_rolling(out, groups, all, tomorrow_rows, &today, now) ||
+            !cJSON_AddItemToObject(out, "day_plan", all)) goto allocation_failed;
+        all = NULL;
+        if (!cJSON_AddItemToObject(out, "groups", groups)) goto allocation_failed;
+        cJSON_Delete(tomorrow_rows);
+        return out;
+    }
+    int total = cJSON_GetArraySize(all), dispatch_count = 0;
+    const cJSON *row;
+    cJSON_ArrayForEach(row, all)
+        if (number(row, "priority", 0) == 4) dispatch_count++;
     // Smart Dispatch first, then one-off, manual, and ordinary periods.
     for (int priority = 4; priority >= 1; priority--)
         for (int pass = 0; pass < 1440; pass++) {
             int at = (current + pass) % 1440;
             const cJSON *g;
             cJSON_ArrayForEach(g, all) {
-                int a = number(g, "startHour", 0) * 60 + number(g, "startMinute", 0),
-                    b = number(g, "endHour", 0) * 60 + number(g, "endMinute", 0);
-                if (b == 1439)
-                    b = 1440;
+                int a = group_start(g), b = group_end(g);
                 if ((pass > 0 && a <= current && current < b) || number(g, "priority", 0) != priority ||
                     !(pass == 0 ? (a <= current && current < b) : a == at) || cJSON_GetArraySize(groups) >= 5)
                     continue;
-                cJSON *copy = cJSON_Duplicate(g, true);
-                if (!copy)
-                    goto allocation_failed;
-                cJSON_DeleteItemFromObjectCaseSensitive(copy, "priority");
-                if (!cJSON_AddItemToArray(groups, copy)) {
-                    cJSON_Delete(copy);
-                    goto allocation_failed;
-                }
+                if (!append_programmed(groups, g, a)) goto allocation_failed;
             }
         }
     if (!cJSON_AddItemToObject(out, "groups", groups))
@@ -408,13 +524,12 @@ cJSON *sc_automation_plan_with_one_off(const cJSON *rules, const cJSON *dispatch
         !cJSON_AddNumberToObject(out, "total_periods", total))
         goto allocation_failed;
     cJSON_Delete(all);
-    free(cells);
     return out;
 allocation_failed:
     cJSON_Delete(out);
     cJSON_Delete(all);
     cJSON_Delete(groups);
-    free(cells);
+    cJSON_Delete(tomorrow_rows);
     return NULL;
 }
 static int param(const cJSON *g, const char *key) {
@@ -423,38 +538,48 @@ static int param(const cJSON *g, const char *key) {
         v = cJSON_GetObjectItemCaseSensitive(g, key);
     return cJSON_IsNumber(v) ? v->valueint : -1;
 }
+static bool explicit_schedule_group(const cJSON *group) {
+    const cJSON *remain = cJSON_GetObjectItemCaseSensitive(group, "isRemainMode");
+    if (!remain) remain = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(group, "extraParam"), "isRemainMode");
+    return sc_schedule_group_enabled(group) && !cJSON_IsTrue(remain) &&
+           !(cJSON_IsNumber(remain) && remain->valueint == 1) &&
+           !(cJSON_IsString(remain) && (!strcmp(remain->valuestring, "1") || !strcmp(remain->valuestring, "true")));
+}
+
+static bool plan_matches_group(const cJSON *wanted, const cJSON *actual, int start) {
+    const cJSON *mode = cJSON_GetObjectItemCaseSensitive(wanted, "workMode");
+    const cJSON *other = cJSON_GetObjectItemCaseSensitive(actual, "workMode");
+    if (!explicit_schedule_group(actual) || !cJSON_IsString(mode) || !cJSON_IsString(other) ||
+        strcmp(mode->valuestring, other->valuestring)) return false;
+    const char *times[] = {"startHour", "startMinute", "endHour", "endMinute"};
+    int expected[] = {start / 60, start % 60, number(wanted, "endHour", -1), number(wanted, "endMinute", -1)};
+    for (unsigned i = 0; i < sizeof(times) / sizeof(*times); i++)
+        if (expected[i] < 0 || number(actual, times[i], -2) != expected[i]) return false;
+    const char *params[] = {"fdSoc", "minSocOnGrid", "fdPwr"};
+    for (unsigned i = 0; i < sizeof(params) / sizeof(*params); i++) {
+        int value = param(wanted, params[i]);
+        if (value != param(actual, params[i]) && (value != -1 || strcmp(mode->valuestring, "SelfUse")))
+            return false;
+    }
+    return true;
+}
+
+bool sc_plan_group_programmed(const cJSON *wanted, const cJSON *actual, int start) {
+    const cJSON *row;
+    cJSON_ArrayForEach(row, actual)
+        if (plan_matches_group(wanted, row, start)) return true;
+    return false;
+}
+
 bool sc_plan_matches(const cJSON *wanted, const cJSON *actual) {
     if (!cJSON_IsArray(wanted) || !cJSON_IsArray(actual))
         return false;
     int active = 0;
     const cJSON *g;
-    cJSON_ArrayForEach(g, actual) if (sc_schedule_group_enabled(g)) active++;
+    cJSON_ArrayForEach(g, actual) if (explicit_schedule_group(g)) active++;
     if (active != cJSON_GetArraySize(wanted))
         return false;
-    cJSON_ArrayForEach(g, wanted) {
-        bool found = false;
-        const cJSON *other;
-        cJSON_ArrayForEach(other, actual) {
-            if (!sc_schedule_group_enabled(other))
-                continue;
-            const cJSON *a = cJSON_GetObjectItemCaseSensitive(g, "workMode"),
-                        *b = cJSON_GetObjectItemCaseSensitive(other, "workMode");
-            if (!cJSON_IsString(a) || !cJSON_IsString(b) || strcmp(a->valuestring, b->valuestring))
-                continue;
-            bool equal = true;
-            const char *keys[] = {"startHour", "startMinute", "endHour", "endMinute"};
-            for (unsigned i = 0; i < 4; i++)
-                if (number(g, keys[i], -1) != number(other, keys[i], -2))
-                    equal = false;
-            const char *params[] = {"fdSoc", "minSocOnGrid", "fdPwr"};
-            for (unsigned i = 0; i < 3; i++)
-                if (param(g, params[i]) != param(other, params[i]))
-                    equal = false;
-            if (equal)
-                found = true;
-        }
-        if (!found)
-            return false;
-    }
+    cJSON_ArrayForEach(g, wanted)
+        if (!sc_plan_group_programmed(g, actual, group_start(g))) return false;
     return true;
 }

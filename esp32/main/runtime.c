@@ -47,7 +47,10 @@ static time_t import_rates_at, export_rates_at;
 static unsigned previous_revision, dispatch_sequence, attempt_revision, attempt_dispatch_sequence;
 static _Atomic unsigned required_dispatch_revision = 1;
 static int64_t next_attempt;
-static time_t attempt_one_off_boundary;
+static time_t attempt_boundary, day_plan_ends_at;
+static cJSON *day_plan;
+static unsigned day_plan_revision;
+static bool midnight_selected;
 static char octopus_status[96] = "Waiting for first Octopus update",
             foxess_status[96] = "Waiting for first FoxESS update",
             control_status[128] = "Automation is not enabled";
@@ -137,6 +140,8 @@ void sc_runtime_init(void) {
         cJSON_AddBoolToObject(preferences, "discharge_overrides_charge", true);
     if (cJSON_IsObject(preferences) && !cJSON_HasObjectItem(preferences, "charge_soc_enabled"))
         cJSON_AddBoolToObject(preferences, "charge_soc_enabled", true);
+    if (cJSON_IsObject(preferences) && !cJSON_HasObjectItem(preferences, "rolling_schedule"))
+        cJSON_AddBoolToObject(preferences, "rolling_schedule", false);
     cJSON *retention = cJSON_GetObjectItemCaseSensitive(preferences, "history_days");
     if (cJSON_IsNumber(retention) && retention->valuedouble > 60)
         cJSON_SetNumberValue(retention, 60);
@@ -181,6 +186,7 @@ void sc_runtime_credentials_changed(void) {
     next_device_info = 0;
     device_info_error = false;
     replace(&previous_plan, NULL);
+    replace(&day_plan, NULL);
     xSemaphoreTake(guard, portMAX_DELAY);
     replace(&manual, NULL);
     cJSON *cleared = cJSON_CreateNull();
@@ -429,6 +435,20 @@ static void publish(time_t now, const cJSON *rules) {
     cJSON_AddBoolToObject(out, "dispatch_valid", dispatch_valid);
     cJSON_AddBoolToObject(out, "confirmed", confirmed && confirmed_revision == revision && !partial);
     cJSON_AddBoolToObject(out, "partial", partial);
+    if (b(rules, "rolling_schedule") && day_plan_revision == revision && now < day_plan_ends_at) {
+        cJSON *rows = cJSON_Duplicate(day_plan, true), *row;
+        bool verified = confirmed && confirmed_revision == revision && !dispatch_changed && !inflight &&
+                        sc_plan_matches(previous_plan, programmed);
+        cJSON_ArrayForEach(row, rows) {
+            const cJSON *start = cJSON_GetObjectItemCaseSensitive(row, "programmed_start");
+            const char *status = n(row, "end_at", 0) <= now ? "elapsed" : !start ? "queued" :
+                verified && sc_plan_group_programmed(row, programmed, start->valueint) ? "confirmed" : "pending";
+            cJSON_AddStringToObject(row, "status", status);
+        }
+        if (rows && !cJSON_AddItemToObject(out, "day_plan", rows)) cJSON_Delete(rows);
+        cJSON_AddNumberToObject(out, "day_plan_ends_at", day_plan_ends_at);
+        cJSON_AddBoolToObject(out, "next_day_confirmed", verified && midnight_selected);
+    }
     cJSON_AddBoolToObject(out, "write_inflight", inflight);
     cJSON_AddStringToObject(out, "control_status", control_status);
     cJSON_AddStringToObject(out, "octopus_status", octopus_status);
@@ -1095,20 +1115,16 @@ static time_t one_off_boundary(const cJSON *slots, time_t now) {
 }
 static void reconcile(const sc_config_t *config, const cJSON *rules, unsigned rev, time_t now) {
     if(sc_ota_blocks_control()){strcpy(control_status,"Firmware update in progress; existing inverter schedule retained");return;}
-    if (!b(rules, "enabled")) {
-        strcpy(control_status, "Automation is not enabled");
-        return;
-    }
-    if (sc_runtime_paused()) {
-        strcpy(control_status, "Paused; monitoring continues");
-        return;
-    }
+    bool rolling = b(rules, "rolling_schedule");
+    const char *hold = !b(rules, "enabled") ? "Automation is not enabled" :
+                       sc_runtime_paused() ? "Paused; monitoring continues" : NULL;
+    if (hold) strcpy(control_status, hold);
+    if (hold && !rolling) return;
     if (!dispatch_valid || now - dispatch_at > (time_t)n(rules, "octopus_seconds", 60) * 3 + 60) {
-        strcpy(control_status, "Waiting for fresh valid Smart Dispatch data; "
-                               "existing schedule retained");
+        if (!hold) strcpy(control_status, "Waiting for fresh valid Smart Dispatch data; existing schedule retained");
         return;
     }
-    if (sc_schedule_recovery_pending()) {
+    if (!hold && sc_schedule_recovery_pending()) {
         strcpy(control_status, "Resolve the diagnostic recovery journal before automation");
         return;
     }
@@ -1118,25 +1134,44 @@ static void reconcile(const sc_config_t *config, const cJSON *rules, unsigned re
     xSemaphoreGive(guard);
     // Only the worker owns completion memory. Dashboards never run this planner.
     unsigned completion_epoch = resume_epoch;
-    if (!one_off_slots || !current_revision(rev)) {
+    if (!one_off_slots || (hold ? revision != rev : !current_revision(rev))) {
         cJSON_Delete(manual_copy);
         cJSON_Delete(one_off_slots);
         return;
     }
-    if (resume_revision != completion_epoch) { resume_memory = (sc_resume_state_t){0}; resume_revision = completion_epoch; }
-    double fresh_soc = telemetry_at && telemetry_at != resume_telemetry_at ? soc : NAN;
+    if (!hold && resume_revision != completion_epoch) { resume_memory = (sc_resume_state_t){0}; resume_revision = completion_epoch; }
+    sc_resume_state_t preview_memory = resume_revision == completion_epoch ? resume_memory : (sc_resume_state_t){0};
+    double fresh_soc = !hold && telemetry_at && telemetry_at != resume_telemetry_at ? soc : NAN;
     time_t boundary = one_off_boundary(one_off_slots, now);
     cJSON *plan = sc_automation_plan_with_one_off(rules, dispatches, imports, exports, manual_copy,
-                                                 one_off_slots, now, fresh_soc, &resume_memory);
+                                                 one_off_slots, now, fresh_soc, hold ? &preview_memory : &resume_memory);
     cJSON_Delete(one_off_slots);
-    if (plan) resume_telemetry_at = telemetry_at;
+    if (plan && !hold) resume_telemetry_at = telemetry_at;
     cJSON_Delete(manual_copy);
     if (!plan) {
         strcpy(control_status, "Schedule planning failed; existing schedule retained");
         return;
     }
     const cJSON *groups = cJSON_GetObjectItemCaseSensitive(plan, "groups");
+    if (rolling) {
+        cJSON *rows = cJSON_Duplicate(cJSON_GetObjectItemCaseSensitive(plan, "day_plan"), true);
+        if (!rows) {
+            cJSON_Delete(plan);
+            strcpy(control_status, "Schedule planning failed; existing schedule retained");
+            return;
+        }
+        replace(&day_plan, rows);
+        day_plan_revision = rev;
+        day_plan_ends_at = n(plan, "day_ends_at", 0);
+        midnight_selected = b(plan, "midnight_preloaded");
+        time_t rolling_boundary = n(plan, "boundary", 0);
+        if (rolling_boundary && (!boundary || rolling_boundary < boundary)) boundary = rolling_boundary;
+    }
     partial = b(plan, "partial");
+    if (hold) {
+        cJSON_Delete(plan);
+        return;
+    }
     if (b(plan, "dispatch_capacity_exceeded")) {
         confirmed = false;
         strcpy(control_status, "More than five Smart Dispatch periods; no partial protection written");
@@ -1148,13 +1183,14 @@ static void reconcile(const sc_config_t *config, const cJSON *rules, unsigned re
         cJSON_Delete(plan);
         return;
     }
-    if (esp_timer_get_time() < next_attempt && attempt_revision == rev && attempt_one_off_boundary == boundary &&
+    if (changed && rolling) confirmed = false;
+    if (esp_timer_get_time() < next_attempt && attempt_revision == rev && attempt_boundary == boundary &&
         attempt_dispatch_sequence == dispatch_sequence) {
         cJSON_Delete(plan);
         return;
     }
     attempt_revision = rev;
-    attempt_one_off_boundary = boundary;
+    attempt_boundary = boundary;
     attempt_dispatch_sequence = dispatch_sequence;
     next_attempt = esp_timer_get_time() + 60000000;
     int http = 0;
@@ -1247,8 +1283,8 @@ static void reconcile(const sc_config_t *config, const cJSON *rules, unsigned re
     } else {
         persistence_fault = false;
         strcpy(control_status,
-               confirmed ? (partial ? "Selected periods REST-confirmed; five-period "
-                                      "capacity omitted ordinary periods"
+               confirmed ? (partial ? (rolling ? "Loaded periods REST-confirmed; remaining periods queued"
+                                               : "Selected periods REST-confirmed; five-period capacity omitted ordinary periods")
                                     : "Schedule confirmed by official FoxESS REST")
                          : (sc_runtime_paused() ? "Paused after the in-flight command completed"
                                                 : "New rules queued; fresh reconciliation pending"));

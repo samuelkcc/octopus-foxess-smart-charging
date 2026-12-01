@@ -1,3 +1,15 @@
+# 2.7.0 — ESP32 rolling schedule
+
+Enable **Rolling 24-hour schedule** in **Automations** for explicit Self-Use periods.
+Open **Schedules** to see the UK day plan and the periods stored on FoxESS.
+The worker preloads up to five periods and adds queued periods as positions become available.
+
+Mock tests covered Smart Dispatch insertion, queue refill, midnight preloading, Pause and REST readback.
+Physical OTA installation and measured inverter behaviour remain unverified.
+After-cut-off Backup and changes to charging power require separate verification.
+
+[Review the 24-hour examples](docs/ESP32-ROLLING-SCHEDULE.md).
+
 # 2.6.1 — One-off charges on Overview
 
 On Pi and ESP32, Overview shows a **One-off Force Charge** card when a period is scheduled for the current UK date.

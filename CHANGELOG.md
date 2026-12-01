@@ -1,3 +1,11 @@
+# 2.7.0 — 1 December 2026
+
+Add an opt-in rolling 24-hour schedule on ESP32.
+The worker preloads up to five periods and fills positions as periods end.
+The plan includes explicit Self-Use and shows queued periods separately from confirmed periods.
+Native mocks cover dispatch insertion, queue refill, midnight preloading, Pause and fresh REST confirmation.
+Physical inverter behaviour remains unverified. After-cut-off Backup still requires device verification.
+
 # 2.6.1 — 20 November 2026
 
 Show a separate One-off Force Charge card on Overview on Pi and ESP32.

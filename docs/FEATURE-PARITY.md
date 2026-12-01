@@ -1,3 +1,13 @@
+# 2.7.0 ESP32 rolling schedule review
+
+The ESP32 can explicitly schedule Self-Use and preload up to five periods.
+The plan shows the full UK day and identifies periods that await a position or official REST readback.
+Smart Dispatch retains priority during conflicts. Operator Pause blocks writes.
+
+Native mocks cover the queue, Smart Dispatch rounding, midnight preloading and fresh REST confirmation.
+Physical firmware installation, battery power and after-cut-off Backup remain unverified.
+See the [rolling schedule review](ESP32-ROLLING-SCHEDULE.md) for examples.
+
 # 2.6.1 one-off charge overview
 
 Pi and ESP32 show an independent One-off Force Charge card on the scheduled UK date.
