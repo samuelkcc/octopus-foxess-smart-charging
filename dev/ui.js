@@ -221,6 +221,8 @@ window.installDashboardHeadings = shell => {
       const read = id => document.getElementById(id);
       const entries = [
         ['Smart Dispatch', read('toggle-auto-dispatch').checked ? 'Enabled' : 'Disabled'],
+        ['Rolling 24-hour schedule', read('toggle-rolling-schedule').checked ? 'On' : 'Off'],
+        ['After charging cut-off', read('charge-cutoff-mode').value],
         ['Dispatch target SOC', read('toggle-dispatch-soc-limit').checked ? `${read('dispatch-soc-limit').value}%` : 'Inverter default'],
         ['Weekly forced charge', read('toggle-weekly-force').checked ? `${read('weekly-force-start').value}–${read('weekly-force-end').value}` : 'Disabled'],
         ['Target-price charge', read('toggle-auto-price').checked ? `At or below ${read('price-threshold').value} p/kWh` : 'Disabled'],
@@ -295,7 +297,7 @@ window.installDashboardHeadings = shell => {
   function updateWorkerView() {
     const snapshot = window.linuxDispatchSnapshot;
     const state = document.getElementById('dev-worker-state');
-    const messages = { waiting:'Waiting for worker', syncing:'Writing schedule · awaiting REST readback', confirmed:'Schedule confirmed by FoxESS REST', failed:'Schedule confirmation failed', disabled:'Dispatch sync disabled' };
+    const messages = { waiting:'Waiting for worker', syncing:'Writing schedule · awaiting REST readback', confirmed:'Schedule confirmed by FoxESS REST', partial:'Loaded periods confirmed · later periods queued', failed:'Schedule confirmation failed', disabled:'Dispatch sync disabled' };
     state.textContent = piEdition
       ? (snapshot ? (messages[snapshot.status] || 'Unknown worker state') : `Waiting for authenticated ${hostName} data`)
       : (dashboard.classList.contains('visible') ? 'Automation runs in this browser. Keep it open and awake.' : 'Connect your accounts to start.');

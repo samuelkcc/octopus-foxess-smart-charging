@@ -45,7 +45,7 @@ const integrationStatus = {
   foxRest: { lastSuccessAt: null, lastErrorAt: null, lastError: null }
 };
 const liveWsPolicies = new Set(['on-demand', 'always', 'rest']);
-const dispatchSyncStatuses = new Set(['waiting', 'syncing', 'confirmed', 'failed', 'disabled']);
+const dispatchSyncStatuses = new Set(['waiting', 'syncing', 'confirmed', 'partial', 'failed', 'disabled']);
 let octopusAuthPromise = null;
 let octopusAuthFingerprint = null;
 let octopusTokenCache = { apiKeyFingerprint: null, token: null, expiresAt: 0 };
@@ -434,6 +434,18 @@ function dispatchFingerprint(dispatches) {
   return createHash('sha256').update(JSON.stringify(dispatches)).digest('hex');
 }
 
+function normalizeDayPlan(plan) {
+  if (!Number.isSafeInteger(plan?.endsAt) || !Array.isArray(plan.rows) || plan.rows.length > 128) return null;
+  const rows = plan.rows.filter(row => row && Number.isInteger(row.start) && Number.isInteger(row.end) &&
+    row.start >= 0 && row.end <= 1440 && row.start < row.end &&
+    ['SelfUse', 'ForceCharge', 'ForceDischarge'].includes(row.mode) &&
+    ['pending', 'confirmed', 'elapsed', 'queued'].includes(row.state)).map(row => ({
+    start: row.start, end: row.end, mode: row.mode, state: row.state,
+    after: ['Backup', 'Standby'].includes(row.after) ? row.after : null, dispatch: row.dispatch === true
+  }));
+  return { endsAt: plan.endsAt, rows, backupUnavailable: plan.backupUnavailable === true };
+}
+
 function getDispatchSnapshot(state = {}) {
   const snapshot = state.dispatchSnapshot || {};
   return {
@@ -444,6 +456,7 @@ function getDispatchSnapshot(state = {}) {
     updatedAt: snapshot.updatedAt || null,
     confirmedAt: snapshot.confirmedAt || null,
     scheduleFingerprint: snapshot.scheduleFingerprint || null,
+    dayPlan: normalizeDayPlan(snapshot.dayPlan),
     error: snapshot.error || null,
     revision: Number(snapshot.revision || 0)
   };
@@ -1103,7 +1116,7 @@ async function handleRequest(request, response) {
 
       // A slower FoxESS confirmation must never overwrite a newer Octopus
       // schedule that arrived while the earlier scheduler write was in flight.
-      if (['confirmed', 'failed'].includes(update.status) && previous.fingerprint !== fingerprint) {
+      if (['confirmed', 'partial', 'failed'].includes(update.status) && previous.fingerprint !== fingerprint) {
         return sendJson(response, 409, {
           error: 'Stale Smart Dispatch synchronization result',
           currentFingerprint: previous.fingerprint
@@ -1111,12 +1124,14 @@ async function handleRequest(request, response) {
       }
 
       const scheduleFingerprint = String(update.scheduleFingerprint || '').slice(0, 2048) || null;
+      const dayPlan = Object.hasOwn(update, 'dayPlan') ? normalizeDayPlan(update.dayPlan) : previous.dayPlan;
       const error = update.status === 'failed'
         ? String(update.error || 'FoxESS did not confirm the Smart Dispatch schedule').slice(0, 240)
         : null;
       const unchanged = previous.fingerprint === fingerprint
         && previous.status === update.status
         && previous.scheduleFingerprint === scheduleFingerprint
+        && JSON.stringify(previous.dayPlan) === JSON.stringify(dayPlan)
         && previous.error === error;
       if (unchanged) return sendJson(response, 200, { saved: false, ...previous });
 
@@ -1132,6 +1147,7 @@ async function handleRequest(request, response) {
         updatedAt: now,
         confirmedAt: update.status === 'confirmed' ? now : null,
         scheduleFingerprint,
+        dayPlan,
         error,
         revision: Date.now()
       };

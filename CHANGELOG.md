@@ -1,3 +1,12 @@
+# 2.8.0 — 1 December 2026
+
+Add rolling 24-hour scheduling on Pi, Windows Portable and Web.
+The scheduler writes explicit Self-Use periods and preloads up to five periods.
+Queued periods move into available positions as earlier periods end.
+Add Backup and Standby cut-off choices with Backup as the default.
+The scheduled cut-off mode needs matching official REST readback.
+Physical inverter operation and native Windows execution remain unverified.
+
 # 2.7.1 — 1 December 2026
 
 Add Backup and Standby choices after Force Charge reaches its target SOC.

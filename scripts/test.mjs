@@ -31,6 +31,8 @@ const utilities = new Function(`
   ${extractFunction('isFoxScheduleActiveAt')}
   ${extractFunction('getActiveFoxScheduleAt')}
   ${extractFunction('getEffectiveFoxWorkMode')}
+  ${extractFunction('getScheduleCutoffMode')}
+  ${extractFunction('reportsBackupCutoff')}
   ${extractFunction('scheduleFingerprint')}
   ${extractFunction('prepareFoxSchedulePayload')}
   ${extractFunction('getActiveAgreement')}
@@ -46,13 +48,17 @@ const utilities = new Function(`
   ${extractFunction('getWeeklyForcedDischargePeriods')}
   ${extractFunction('getUpcomingSmartDispatches')}
   ${extractFunction('getRoundedSmartDispatchMinutes')}
+  ${extractFunction('getSmartDispatchMinuteRanges')}
+  ${extractFunction('rollingMinuteRanges')}
+  ${extractFunction('buildAutomationTimeline')}
+  ${extractFunction('selectRollingSchedule')}
   ${extractFunction('resolveAutomationMinute')}
   ${extractFunction('buildScheduleGroupsFromTimeline')}
   ${extractFunction('getForceChargeOverviewLabel')}
   ${extractFunction('getAutoResumeSource')}
   ${extractFunction('getAutoResumeUntil')}
   ${extractFunction('isScheduleMinuteSuppressed')}
-  return { window, isFoxScheduleActiveAt, getActiveFoxScheduleAt, getEffectiveFoxWorkMode, scheduleFingerprint, prepareFoxSchedulePayload, getActiveAgreement, selectActiveElectricityTariffs, getProductCodeFromTariffCode, assertValidOctopusGraphqlResponse, getLinkedDeviceLabel, getRateAtTime, getTariffSlotsForDate, buildIntelligentGoFixedRates, getWeeklyForcedChargePeriods, getWeeklyForcedDischargePeriods, getUpcomingSmartDispatches, getRoundedSmartDispatchMinutes, resolveAutomationMinute, buildScheduleGroupsFromTimeline, getForceChargeOverviewLabel, getAutoResumeSource, getAutoResumeUntil, isScheduleMinuteSuppressed };
+  return { window, isFoxScheduleActiveAt, getActiveFoxScheduleAt, getEffectiveFoxWorkMode, scheduleFingerprint, prepareFoxSchedulePayload, getActiveAgreement, selectActiveElectricityTariffs, getProductCodeFromTariffCode, assertValidOctopusGraphqlResponse, getLinkedDeviceLabel, getRateAtTime, getTariffSlotsForDate, buildIntelligentGoFixedRates, getWeeklyForcedChargePeriods, getWeeklyForcedDischargePeriods, getUpcomingSmartDispatches, getRoundedSmartDispatchMinutes, resolveAutomationMinute, buildScheduleGroupsFromTimeline, getForceChargeOverviewLabel, getAutoResumeSource, getAutoResumeUntil, isScheduleMinuteSuppressed, buildAutomationTimeline, selectRollingSchedule, reportsBackupCutoff };
 `)();
 
 const tariffNow = new Date('2026-07-26T12:00:00Z');
@@ -378,6 +384,41 @@ assert.equal(utilities.isScheduleMinuteSuppressed(fulfilledWeekly, 'weekly', new
 assert.equal(utilities.isScheduleMinuteSuppressed(fulfilledWeekly, 'dispatch', new Date(2026, 6, 23, 2, 0).getTime()), false, 'Smart Dispatch must survive weekly Auto-Resume');
 assert.equal(utilities.isScheduleMinuteSuppressed(fulfilledWeekly, 'weekly', new Date(2026, 6, 23, 23, 30).getTime()), false, 'The next nightly schedule must remain available');
 
+const rollingOptions = {
+  isAutoDispatch: true, cutoffBackup: true, minSoc: 11, applyDispatchLimit: true, dispatchSocLimit: 90,
+  weeklyForce: { enabled: true, startTime: '23:30', endTime: '05:30', days: [0, 1, 2, 3, 4, 5, 6] },
+  weeklyDischarge: { enabled: false }, automationDispatches: []
+};
+const rollingDate = (day, hours, minutes = 0) => new Date(2026, 11, day, hours, minutes);
+const dispatchWindow = (start, end) => ({startDt: start.toISOString(), endDt: end.toISOString()});
+const dayGroups = now => utilities.buildScheduleGroupsFromTimeline(
+  utilities.buildAutomationTimeline(now, rollingOptions, true), 11, 5000, true
+);
+const planFor = now => utilities.selectRollingSchedule(dayGroups(now), dayGroups(rollingDate(2, 0)), now);
+assert.deepEqual(planFor(rollingDate(1, 9, 45)).rows.map(({start, end, mode}) => [start,end,mode]),
+  [[0,330,'ForceCharge'],[330,1410,'SelfUse'],[1410,1440,'ForceCharge']]);
+rollingOptions.automationDispatches = [
+  dispatchWindow(rollingDate(1, 12, 11), rollingDate(1, 12, 53)),
+  dispatchWindow(rollingDate(1, 16, 8), rollingDate(1, 16, 49))
+];
+const queued = planFor(rollingDate(1, 9, 45));
+assert.equal(queued.groups.length, 5);
+assert.equal(queued.rows.at(-1).state, 'queued');
+assert.equal(planFor(rollingDate(1, 12)).rows.at(-1).state, 'pending');
+rollingOptions.automationDispatches = [dispatchWindow(rollingDate(1, 22, 45), rollingDate(2, 0, 35))];
+const overnightPlan = planFor(rollingDate(1, 22));
+assert(overnightPlan.groups.some(g => g.startHour === 0 && g.endHour === 1 &&
+  g.extraParam?.fdSoc === 90 && g.extraParam?.secondWorkMode === 'Backup'));
+assert(overnightPlan.rows.every(row => row.start > 240 || row.end === 330),
+  'Tomorrow’s dispatch must only be preloaded, not projected onto the earlier part of today');
+const backupGroup = overnightPlan.groups.find(g => g.extraParam?.secondWorkMode === 'Backup');
+assert.notEqual(utilities.scheduleFingerprint([backupGroup]), utilities.scheduleFingerprint([{
+  ...backupGroup, extraParam: {...backupGroup.extraParam, secondWorkMode: 'Standby'}
+}]));
+assert(utilities.reportsBackupCutoff({groups: [], properties: {secondworkmode: {enumList: ['Backup']}}}));
+assert.equal(utilities.reportsBackupCutoff({groups: [], properties: {workMode: {enumList: ['Backup']}}}),false);
+assert(!utilities.prepareFoxSchedulePayload([backupGroup]).paddedGroups[0].extraParam.schSource);
+
 assert.doesNotMatch(source, /localStorage\.setItem\(['"](?:octoAcc|octoApi|foxSn|foxToken|gasUrl)['"]/);
 assert.match(source, /if \(refreshTimerId !== null\) clearInterval\(refreshTimerId\)/);
 assert.match(source, /function scheduleFoxScheduleReadbacks\(\)[\s\S]*?\[1000, 5000, 15000\]/, 'A worker-confirmed dispatch must trigger prompt FoxESS REST readbacks in the visible dashboard');
@@ -386,7 +427,7 @@ assert.match(source, /await publishLinuxDispatchSnapshot\(dispatches, dispatchEn
 assert.match(source, /'X-Octopus-Worker': '1'/, 'Worker publications must use an explicit loopback-only marker when Referrer-Policy suppresses the Referer');
 assert.match(source, /day-unit-rates\//, 'Fixed Intelligent Octopus tariffs must fall back to their four-rate day endpoint');
 assert.match(source, /night-unit-rates\//, 'Fixed Intelligent Octopus tariffs must fall back to their four-rate night endpoint');
-assert.match(source, /await publishLinuxDispatchSnapshot\([\s\S]*?isAutoDispatch \? 'confirmed' : 'disabled'/, 'The worker must publish the exact FoxESS-confirmed revision');
+assert.match(source, /isAutoDispatch \? 'confirmed' : 'disabled';[\s\S]*?await publishLinuxDispatchSnapshot\(automationDispatches, status/, 'The worker must publish the exact FoxESS-confirmed revision');
 assert.match(source, /const dispatchesChanged = updateDispatchScheduleFingerprint\(dispatches\);[\s\S]*?await evaluateLocalAutomations\(null, true\);/, 'The Pi worker must write a changed Smart Dispatch schedule immediately after the Octopus response');
 assert.doesNotMatch(source, /Math\.floor\(sMins \/ 15\)|Math\.ceil\(eMins \/ 15\)/, 'Smart Dispatch must no longer use 15-minute rounding');
 assert.doesNotMatch(source, /Math\.min\(soc, timeline\[i\]\.finalFdSoc\)/, 'An ordinary Forced Charge SOC must not override Smart Dispatch priority');

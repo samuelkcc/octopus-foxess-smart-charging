@@ -23,6 +23,9 @@ let pendingAutomationEvaluation = false;
 let piOneOffState = null;
 let piOneOffAvailable = false;
 let piOneOffDispatchAt = 0;
+let automationDispatchAt = 0;
+let nextRollingScheduleAt = Infinity;
+let confirmedRollingFingerprint = null;
 let piOneOffAttemptAt = 0;
 let piOneOffAttemptKey = null;
 let piOneOffConfirmedKey = null;
@@ -530,7 +533,7 @@ async function updateLinuxLiveDemand(dispatches = []) {
 }
 
 function normalizeLinuxDispatchSnapshot(snapshot = {}) {
-    const statuses = new Set(['waiting', 'syncing', 'confirmed', 'failed', 'disabled']);
+    const statuses = new Set(['waiting', 'syncing', 'confirmed', 'partial', 'failed', 'disabled']);
     return {
         dispatches: Array.isArray(snapshot.dispatches) ? snapshot.dispatches : [],
         fingerprint: String(snapshot.fingerprint || ''),
@@ -539,6 +542,7 @@ function normalizeLinuxDispatchSnapshot(snapshot = {}) {
         updatedAt: snapshot.updatedAt || null,
         confirmedAt: snapshot.confirmedAt || null,
         scheduleFingerprint: snapshot.scheduleFingerprint || null,
+        dayPlan: snapshot.dayPlan || null,
         error: snapshot.error || null,
         revision: Number(snapshot.revision || 0)
     };
@@ -557,6 +561,7 @@ async function publishLinuxDispatchSnapshot(dispatches, status, details = {}) {
             status,
             fetchedAt: details.fetchedAt || new Date().toISOString(),
             scheduleFingerprint: details.scheduleFingerprint || null,
+            dayPlan: details.dayPlan,
             error: details.error || null
         })
     });
@@ -587,9 +592,10 @@ async function fetchLinuxDispatchSnapshot({ refreshFox = false } = {}) {
         || previous.fingerprint !== snapshot.fingerprint;
     window.linuxDispatchSnapshot = snapshot;
     window.currentDispatches = snapshot.dispatches;
+    renderRollingDayPlan(snapshot.dayPlan);
     renderDispatchScheduleList(snapshot.dispatches);
     renderProtectionOverview();
-    if (refreshFox && changed && snapshot.status === 'confirmed' && globalFoxSN && globalGasUrl) {
+    if (refreshFox && changed && ['confirmed', 'partial'].includes(snapshot.status) && globalFoxSN && globalGasUrl) {
         await fetchFoxSchedules();
     }
     return snapshot;
@@ -1790,7 +1796,10 @@ async function refreshDashboard(isAutoRefresh = false, retryCount = 1) {
             dispatches = snapshot?.dispatches || [];
         }
         window.currentDispatches = dispatches;
-        if (workerOnlyQuery && piOneOffAvailable) piOneOffDispatchAt = Date.now();
+        if (!window.linuxRuntime || workerOnlyQuery) {
+            if (Array.isArray(gqlResult.plannedDispatches)) automationDispatchAt = Date.now();
+            if (workerOnlyQuery && piOneOffAvailable) piOneOffDispatchAt = Date.now();
+        }
         await updateLinuxLiveDemand(dispatches);
         renderProtectionOverview();
 
@@ -1947,6 +1956,10 @@ function startAutoRefreshTimer() {
     refreshTimerId = setInterval(() => {
         const now = Date.now();
         const effectiveOctoInterval = getEffectiveOctopusRefreshInterval();
+        if (now >= nextRollingScheduleAt && canRunAutomaticActions()) {
+            nextRollingScheduleAt = now + 60_000;
+            void evaluateLocalAutomations(null, true);
+        }
         
         // 1. Octopus Logic Loop
         octoCountdown = Math.max(0, Math.ceil((window.nextOctoTime - now) / 1000));
@@ -2014,7 +2027,8 @@ function applyFoxTelemetry(values = {}, source = 'rest', updatedAt = null) {
     }
     renderProtectionOverview();
 
-    const autoResumeEnabled = document.getElementById('toggle-auto-resume')?.checked;
+    const autoResumeEnabled = document.getElementById('toggle-auto-resume')?.checked &&
+        !(window.foxCutoffBackupSupported && readStoredJson('foxAutomations', {}).chargeCutoffMode !== 'Standby');
     if (autoResumeEnabled && canRunAutomaticActions() && batterySoc !== '--' && !piOneOffPlan()?.active.length) {
         if (window.activeFoxGroups && window.activeFoxGroups.length > 0) {
             const resumeNow = new Date();
@@ -2195,6 +2209,7 @@ function getDispatchSyncUiState() {
     const states = {
         waiting: { label: 'WAITING FOR WORKER', className: 'badge neutral', rowTag: 'WAITING' },
         syncing: { label: 'SYNCING FOXESS', className: 'badge peak', rowTag: 'SYNCING' },
+        partial: { label: 'PERIODS QUEUED', className: 'badge peak', rowTag: 'PARTIAL' },
         confirmed: { label: 'FOXESS CONFIRMED', className: 'badge off-peak', rowTag: 'CONFIRMED' },
         failed: { label: 'FOXESS SYNC FAILED', className: 'badge peak', rowTag: 'FAILED' },
         disabled: { label: 'SYNC DISABLED', className: 'badge neutral', rowTag: 'NOT ENABLED' }
@@ -2252,6 +2267,10 @@ function renderProtectionOverview(now = new Date()) {
         stateBadge.textContent = 'SYNCING';
         stateBadge.className = 'badge peak';
         stateMessage.textContent = 'A new Octopus Smart Dispatch was detected. FoxESS is being programmed now; battery protection is not confirmed yet.';
+    } else if (sync?.status === 'partial') {
+        stateBadge.textContent = 'PERIODS QUEUED';
+        stateBadge.className = 'badge pending';
+        stateMessage.textContent = 'Loaded periods confirmed by FoxESS. Later periods are queued.';
     } else if (sync?.status === 'failed') {
         stateBadge.textContent = 'SYNC FAILED';
         stateBadge.className = 'badge peak';
@@ -2366,8 +2385,10 @@ function toggleDashboardAccountVisibility() {
 }
 
 function isActiveFoxSchedule(group) {
+    const remaining = group?.isRemainMode ?? group?.extraParam?.isRemainMode;
     if (
         !group ||
+        [true, 1, '1', 'true'].includes(remaining) ||
         group.enable === 0 ||
         group.enable === false ||
         group.enable === "0" ||
@@ -2378,6 +2399,19 @@ function isActiveFoxSchedule(group) {
         Number(group.startHour) === 0 && Number(group.startMinute) === 0 &&
         Number(group.endHour) === 0 && Number(group.endMinute) === 0;
     return !isDisabledPadding;
+}
+
+function getScheduleCutoffMode(group) {
+    const mode = group.extraParam?.secondWorkMode ?? group.secondWorkMode;
+    return typeof mode === 'string' && mode ? mode : 'Standby';
+}
+
+function reportsBackupCutoff(result) {
+    const properties = Object.entries(result.properties || {});
+    const modes = properties.find(([name]) => name.toLowerCase() === 'secondworkmode')?.[1]?.enumList;
+    if (Array.isArray(modes)) return modes.includes('Backup');
+    return result.groups.some(group => isActiveFoxSchedule(group) && group.workMode === 'ForceCharge' &&
+        getScheduleCutoffMode(group) === 'Backup');
 }
 
 function scheduleFingerprint(groups) {
@@ -2391,7 +2425,8 @@ function scheduleFingerprint(groups) {
                 group.endHour,
                 group.endMinute,
                 group.workMode,
-                group.extraParam?.fdSoc ?? group.fdSoc ?? defaultSoc
+                group.workMode === 'SelfUse' ? '' : group.extraParam?.fdSoc ?? group.fdSoc ?? defaultSoc,
+                group.workMode === 'ForceCharge' ? getScheduleCutoffMode(group) : ''
             ].join(':');
         })
         .sort()
@@ -2413,7 +2448,8 @@ async function fetchFoxSchedules({ expectedGroups = null, attempts = 1, refreshM
             const data = await fetchJson(globalGasUrl, options);
         
             const container = document.getElementById('fox-active-schedules');
-            if (data.errno === 0 && data.result && data.result.groups) {
+            if (data.errno === 0 && Array.isArray(data.result?.groups)) {
+                window.foxCutoffBackupSupported = reportsBackupCutoff(data.result);
                 window.activeFoxGroups = data.result.groups.filter(isActiveFoxSchedule);
                 localWorkModeState = getEffectiveFoxWorkMode(window.baseFoxWorkMode || localWorkModeState);
                 updateModeBadge(localWorkModeState, window.lastFoxTelemetry?.SoC ?? null);
@@ -2449,7 +2485,7 @@ async function fetchFoxSchedules({ expectedGroups = null, attempts = 1, refreshM
                         const subText = sourceLabels.join(' + ') || '⚙️ Manual Schedule';
                         const soc = g.fdSoc || g.extraParam?.fdSoc || 100;
                         
-                        detailLabel = `<span style="color: var(--text-muted); font-size: 0.8rem; font-weight: normal; margin-left: 4px;">(${subText} | Max SOC: ${soc}%)</span>`;
+                        detailLabel = `<span style="color: var(--text-muted); font-size: 0.8rem; font-weight: normal; margin-left: 4px;">(${subText} | Max SOC: ${soc}% | After cut-off: ${escapeHtml(getScheduleCutoffMode(g))})</span>`;
                     } else if (g.workMode === 'ForceDischarge') {
                         const soc = g.fdSoc || g.extraParam?.fdSoc || 11;
                         const sources = getAutomationSourcesForGroup(g, new Date());
@@ -2527,7 +2563,13 @@ function prepareFoxSchedulePayload(groups) {
     const requestedGroups = (groups || []).filter(isActiveFoxSchedule);
     const activeGroups = requestedGroups.slice(0, 5).map(group => ({ ...group, enable: 1 }));
     const droppedCount = Math.max(0, requestedGroups.length - activeGroups.length);
-    const paddedGroups = [...activeGroups];
+    const paddedGroups = activeGroups.map(({ extraParam, ...wire }) => {
+        if (extraParam) {
+            const { schSource, schSources, ...parameters } = extraParam;
+            if (Object.keys(parameters).length) wire.extraParam = parameters;
+        }
+        return wire;
+    });
     while (paddedGroups.length < 5) {
         paddedGroups.push({
             startHour: 0,
@@ -2762,7 +2804,7 @@ function isScheduleMinuteSuppressed(fulfilledSchedule, ruleSource, minuteTime) {
     );
 }
 
-function buildScheduleGroupsFromTimeline(timeline, minSoc, fdPwr) {
+function buildScheduleGroupsFromTimeline(timeline, minSoc, fdPwr, cutoffBackup = false) {
     const groups = [];
     let currentBlock = null;
 
@@ -2779,9 +2821,10 @@ function buildScheduleGroupsFromTimeline(timeline, minSoc, fdPwr) {
                 endMinute: i === 1440 ? 59 : i % 60,
                 workMode: currentBlock.workMode,
                 extraParam: {
-                    minSocOnGrid: minSoc,
-                    fdPwr,
-                    fdSoc: currentBlock.finalFdSoc,
+                    ...(currentBlock.workMode === 'SelfUse' ? {} : {
+                        minSocOnGrid: minSoc, fdPwr, fdSoc: currentBlock.finalFdSoc,
+                        ...(cutoffBackup && currentBlock.workMode === 'ForceCharge' ? { secondWorkMode: 'Backup' } : {})
+                    }),
                     schSources: [...currentBlock.sources],
                     schSource: currentBlock.source
                 }
@@ -2795,6 +2838,169 @@ function buildScheduleGroupsFromTimeline(timeline, minSoc, fdPwr) {
     }
 
     return groups;
+}
+
+// Project one calendar day so tomorrow's dispatch cannot affect today's identical clock time.
+function rollingMinuteRanges(start, end, day, round = false) {
+    const gap = 1800000;
+    const first = round ? Math.floor(+start / gap) * gap : +start;
+    const last = round ? Math.ceil(+end / gap) * gap : +end;
+    const midnight = new Date(day.getFullYear(), day.getMonth(), day.getDate());
+    const tomorrow = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
+    const from = Math.max(first, +midnight), to = Math.min(last, +tomorrow);
+    if (!(from < to)) return [];
+    if (to === +tomorrow) {
+        const clock = new Date(from);
+        return [[clock.getHours() * 60 + clock.getMinutes(), 1440]];
+    }
+    return getSmartDispatchMinuteRanges(new Date(from), new Date(to), false);
+}
+
+function buildAutomationTimeline(now, options, rolling = false) {
+    const {
+        isAutoPrice, isAutoDispatch, isAutoExport, weeklyForce, weeklyDischarge, oneOff,
+        automationDispatches, pauseDischargeDuringDispatch, disableForcedChargeDuringDischarge,
+        applyLimit, targetSoc, applyDispatchLimit, dispatchSocLimit, minSoc
+    } = options;
+    // Create a 1440-minute timeline to resolve overlapping priorities beautifully
+    const timeline = new Array(1440).fill(null);
+
+    const fillTimeline = (startDt, endDt, mode, soc, ruleSource = null, conflictOptions = {}) => {
+        const sMins = startDt.getHours() * 60 + startDt.getMinutes();
+        let eMins = endDt.getHours() * 60 + endDt.getMinutes();
+
+        if (eMins === 0 && endDt > startDt) eMins = 1440;
+        if (rolling && ['weekly', 'dischargeSchedule'].includes(ruleSource) && eMins === 1439) eMins = 1440;
+
+        const fill = (start, end) => {
+            for (let i = start; i < end; i++) {
+                // If Auto-Resume already finished this source, suppress only the
+                // affected minutes. Higher-priority dispatch periods remain intact.
+                if (mode === 'ForceCharge' && !options.cutoffBackup && window.fulfilledSchedule?.source === ruleSource) {
+                    const minuteTime = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, i).getTime();
+                    if (isScheduleMinuteSuppressed(window.fulfilledSchedule, ruleSource, minuteTime)) continue;
+                }
+
+                timeline[i] = resolveAutomationMinute(
+                    timeline[i],
+                    { workMode: mode, finalFdSoc: soc, source: ruleSource },
+                    conflictOptions
+                );
+            }
+        };
+
+        if (['dispatch', 'price', 'export'].includes(ruleSource)) {
+            const ranges = rolling
+                ? rollingMinuteRanges(startDt, endDt, now, ruleSource === 'dispatch')
+                : getSmartDispatchMinuteRanges(startDt, endDt, ruleSource === 'dispatch');
+            for (const [start, end] of ranges) fill(start, end);
+        } else if (sMins >= eMins && eMins !== 1440) { // Crosses midnight
+            fill(sMins, 1440);
+            if (eMins > 0) fill(0, eMins);
+        } else {
+            fill(sMins, eMins);
+        }
+    };
+
+    // 1. Target Price Check (Lower priority - forms the base off-peak schedule)
+    if (isAutoPrice && window.importRates?.length) {
+        const threshold = parseFloat(document.getElementById('price-threshold').value || 0);
+        const limitTime = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+        let current = null;
+        const soc = applyLimit ? targetSoc : 100;
+
+        getTariffSlotsForDate(window.importRates, now)
+            .filter(r => new Date(r.valid_to) > now && new Date(r.valid_from) <= limitTime && (rolling || new Date(r.valid_from).getDate() === now.getDate()))
+            .sort((a,b) => new Date(a.valid_from) - new Date(b.valid_from))
+            .forEach(r => {
+                if (r.value_inc_vat <= threshold) {
+                    if (!current) current = { start: new Date(r.valid_from), end: new Date(r.valid_to) };
+                    else if (current.end.getTime() === new Date(r.valid_from).getTime()) current.end = new Date(r.valid_to);
+                    else {
+                        if(current.end > now) fillTimeline(current.start, current.end, "ForceCharge", soc, "price");
+                        current = { start: new Date(r.valid_from), end: new Date(r.valid_to) };
+                    }
+                }
+            });
+        if (current && current.end > now) fillTimeline(current.start, current.end, "ForceCharge", soc, "price");
+    }
+
+    // Weekly forced charge runs even when Octopus tariff data is unavailable.
+    const weeklyPeriods = getWeeklyForcedChargePeriods(weeklyForce, now, applyLimit ? targetSoc : 100);
+    weeklyPeriods.forEach(weeklyPeriod => {
+        fillTimeline(
+            new Date(now.getFullYear(), now.getMonth(), now.getDate(), weeklyPeriod.startHour, weeklyPeriod.startMinute),
+            new Date(now.getFullYear(), now.getMonth(), now.getDate(), weeklyPeriod.endHour, weeklyPeriod.endMinute),
+            weeklyPeriod.workMode,
+            weeklyPeriod.extraParam.fdSoc,
+            weeklyPeriod.extraParam.schSource
+        );
+    });
+
+    for (const slot of oneOff?.active || []) {
+        const ranges = rolling
+            ? rollingMinuteRanges(new Date(slot.start * 1000), new Date(slot.end * 1000), now)
+            : window.oneOffCharge.ranges(slot, now.getTime() / 1000);
+        for (const [start, end] of ranges) {
+            for (let minute = start; minute < end; minute++) {
+                timeline[minute] = { workMode: 'ForceCharge', finalFdSoc: applyLimit ? targetSoc : 100, source: 'oneOff' };
+            }
+        }
+    }
+
+    // 3. Dispatch Check (Higher priority - overrides target-price and weekly charge blocks)
+    if (isAutoDispatch) {
+        const soc = applyDispatchLimit ? dispatchSocLimit : 100;
+        getUpcomingSmartDispatches(automationDispatches, rolling ? new Date(+now - 1800000) : now).forEach(dispatch => {
+            fillTimeline(dispatch.start, dispatch.end, "ForceCharge", soc, "dispatch");
+        });
+    }
+
+    const dischargeConflictOptions = {
+        pauseDischargeDuringDispatch,
+        disableForcedChargeDuringDischarge
+    };
+
+    // 4. Scheduled discharging can replace ordinary forced charging, while
+    // Smart Dispatch remains protected when the default pause toggle is on.
+    getWeeklyForcedDischargePeriods(weeklyDischarge, now, minSoc).forEach(dischargePeriod => {
+        fillTimeline(
+            new Date(now.getFullYear(), now.getMonth(), now.getDate(), dischargePeriod.startHour, dischargePeriod.startMinute),
+            new Date(now.getFullYear(), now.getMonth(), now.getDate(), dischargePeriod.endHour, dischargePeriod.endMinute),
+            dischargePeriod.workMode,
+            dischargePeriod.extraParam.fdSoc,
+            dischargePeriod.extraParam.schSource,
+            dischargeConflictOptions
+        );
+    });
+
+    // 5. Export-price discharging is independent of target-price charging.
+    if (isAutoExport && window.exportRates?.length) {
+        const expThreshold = parseFloat(document.getElementById('export-threshold').value || 99);
+        const limitTime = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+        let currentExp = null;
+
+        getTariffSlotsForDate(window.exportRates, now)
+            .filter(r => new Date(r.valid_to) > now && new Date(r.valid_from) <= limitTime && (rolling || new Date(r.valid_from).getDate() === now.getDate()))
+            .sort((a,b) => new Date(a.valid_from) - new Date(b.valid_from))
+            .forEach(r => {
+                if (r.value_inc_vat >= expThreshold) {
+                    if (!currentExp) currentExp = { start: new Date(r.valid_from), end: new Date(r.valid_to) };
+                    else if (currentExp.end.getTime() === new Date(r.valid_from).getTime()) currentExp.end = new Date(r.valid_to);
+                    else {
+                        if(currentExp.end > now) fillTimeline(currentExp.start, currentExp.end, "ForceDischarge", minSoc, "export", dischargeConflictOptions);
+                        currentExp = { start: new Date(r.valid_from), end: new Date(r.valid_to) };
+                    }
+                }
+            });
+        if (currentExp && currentExp.end > now) fillTimeline(currentExp.start, currentExp.end, "ForceDischarge", minSoc, "export", dischargeConflictOptions);
+    }
+
+    if (rolling) {
+        const selfUse = { workMode: 'SelfUse', source: 'normal' };
+        for (let minute = 0; minute < timeline.length; minute++) timeline[minute] ??= selfUse;
+    }
+    return timeline;
 }
 
 function prioritizeAutomationGroups(groups, now = new Date()) {
@@ -2812,6 +3018,80 @@ function prioritizeAutomationGroups(groups, now = new Date()) {
     });
 }
 
+function selectRollingSchedule(today, tomorrow, now) {
+    const startOf = group => group.startHour * 60 + group.startMinute;
+    const endOf = group => group.endHour === 23 && group.endMinute === 59 ? 1440 : group.endHour * 60 + group.endMinute;
+    const endAt = minute => {
+        const first = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, minute);
+        const repeat = new Date(+first + 3600000);
+        return +repeat > +first && repeat.getHours() === first.getHours() && repeat.getMinutes() === first.getMinutes()
+            ? +repeat : +first;
+    };
+    const endsAt = endAt(1440);
+    const upcoming = today.filter(group => endAt(endOf(group)) > +now);
+    const groups = upcoming.slice(0, 5);
+    const minute = now.getHours() * 60 + now.getMinutes();
+    const nextDay = [];
+    let boundary = upcoming.length ? endAt(endOf(upcoming[0])) : endsAt;
+    for (const group of tomorrow) {
+        if (groups.length + nextDay.length >= 5) break;
+        const end = endOf(group);
+        if (end > minute || endAt(end) > +now) {
+            if (endAt(end) > +now) boundary = Math.min(boundary, endAt(end));
+            break;
+        }
+        nextDay.push(group);
+    }
+    const tomorrowEnd = nextDay.length ? endOf(nextDay[nextDay.length - 1]) : 0;
+    const selected = new Map(groups.map(group => {
+        const start = Math.max(startOf(group), tomorrowEnd);
+        return [group, { ...group, startHour: Math.floor(start / 60), startMinute: start % 60 }];
+    }));
+    const rows = today.map(group => ({
+        start: startOf(group),
+        end: endOf(group),
+        mode: group.workMode,
+        after: group.workMode === 'ForceCharge' ? getScheduleCutoffMode(group) : null,
+        dispatch: group.extraParam?.schSources?.includes('dispatch') === true,
+        state: endAt(endOf(group)) <= +now ? 'elapsed' : selected.has(group) ? 'pending' : 'queued'
+    }));
+    return {
+        groups: [...selected.values(), ...nextDay], rows, endsAt, boundary,
+        queued: upcoming.length > groups.length
+    };
+}
+
+function renderRollingDayPlan(plan) {
+    const panel = document.getElementById('rolling-day-plan');
+    if (!panel) return;
+    const status = document.getElementById('rolling-day-status');
+    if (status) status.textContent = (plan?.backupUnavailable ??
+        (window.foxCutoffBackupSupported === false && readStoredJson('foxAutomations', {}).chargeCutoffMode !== 'Standby'))
+        ? 'FoxESS has not reported Backup support. Standby is used after charging cut-off.' : '';
+    panel.hidden = !plan || plan.endsAt <= Date.now();
+    if (panel.hidden) return;
+    const rows = document.getElementById('rolling-day-rows');
+    const time = minute => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
+    const modes = { ForceCharge: 'Force Charge', ForceDischarge: 'Force Discharge', SelfUse: 'Self-Use' };
+    const states = { confirmed: 'REST confirmed', pending: 'Awaiting confirmation', elapsed: 'Elapsed', queued: 'Queued' };
+    const items = plan.rows.map(row => {
+        const item = document.createElement('div');
+        item.className = 'overview-schedule-row';
+        const label = document.createElement('span');
+        const title = document.createElement('strong');
+        const detail = document.createElement('small');
+        const badge = document.createElement('span');
+        badge.className = 'overview-schedule-tag';
+        title.textContent = (modes[row.mode] || row.mode) + (row.dispatch ? ' · Smart Dispatch' : '');
+        detail.textContent = `${time(row.start)}–${time(row.end)}${row.after ? ' · After cut-off: ' + row.after : ''}`;
+        badge.textContent = states[row.state];
+        label.append(title, detail);
+        item.append(label, badge);
+        return item;
+    });
+    rows.replaceChildren(...items);
+}
+
 function getForceChargeOverviewLabel(sources) {
     const hasDispatch = sources.includes('dispatch');
     if (hasDispatch && sources.includes('weekly')) return 'Smart Dispatch + Weekly Charge';
@@ -2822,7 +3102,7 @@ function getForceChargeOverviewLabel(sources) {
     return 'Forced Charge';
 }
 
-async function pushGroupsToFoxESS(groups, maxAttempts = 3, oneOff = null) {
+async function pushGroupsToFoxESS(groups, maxAttempts = 3, oneOff = null, rollingBoundary = null) {
     isCurrentlyUpdatingMode = true;
     const path = '/op/v3/device/scheduler/enable';
     const { activeGroups, paddedGroups, droppedCount } = prepareFoxSchedulePayload(groups);
@@ -2848,6 +3128,10 @@ async function pushGroupsToFoxESS(groups, maxAttempts = 3, oneOff = null) {
 
         let lastError = null;
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            if (rollingBoundary && Date.now() >= rollingBoundary) {
+                pendingAutomationEvaluation = true;
+                throw new Error('A schedule period ended. Reconciliation queued.');
+            }
             if (oneOff) {
                 piOneOffState = await requestPiOneOffCharge(undefined, true);
                 if (piOneOffPlan()?.key !== oneOff.key) throw new Error('The one-off window changed. Reconciliation queued.');
@@ -2857,7 +3141,10 @@ async function pushGroupsToFoxESS(groups, maxAttempts = 3, oneOff = null) {
                 const data = await fetchJson(globalGasUrl, { method: 'POST', body: JSON.stringify(payload) });
                 if (data.errno !== 0) throw new Error(data.msg || `FoxESS API error ${data.errno}`);
 
-                const refreshedGroups = await fetchFoxSchedules({ expectedGroups: activeGroups, attempts: 4, freshSchedule: Boolean(oneOff) });
+                const workerReadback = window.linuxRuntime && window.linuxRole === 'worker';
+                const refreshedGroups = await fetchFoxSchedules({
+                    expectedGroups: activeGroups, attempts: 4, freshSchedule: Boolean(oneOff) || workerReadback
+                });
                 if (scheduleFingerprint(refreshedGroups) !== scheduleFingerprint(activeGroups)) {
                     throw new Error('FoxESS did not confirm the updated schedules');
                 }
@@ -2890,6 +3177,10 @@ function loadAutomations(minPrice, maxPrice) {
     // Load advanced V3 Hardware limits
     if (saved.targetSoc !== undefined) document.getElementById('target-soc-limit').value = saved.targetSoc;
     if (saved.applyLimit !== undefined) document.getElementById('toggle-soc-limit').checked = saved.applyLimit;
+    const rollingControl = document.getElementById('toggle-rolling-schedule');
+    if (rollingControl) rollingControl.checked = saved.rollingSchedule === true;
+    const cutoffControl = document.getElementById('charge-cutoff-mode');
+    if (cutoffControl) cutoffControl.value = saved.chargeCutoffMode === 'Standby' ? 'Standby' : 'Backup';
     if (saved.autoResume !== undefined) document.getElementById('toggle-auto-resume').checked = saved.autoResume;
     if (saved.minSoc !== undefined) document.getElementById('adv-min-soc').value = saved.minSoc;
     if (saved.fdPwr !== undefined) document.getElementById('adv-fd-pwr').value = saved.fdPwr;
@@ -2950,7 +3241,8 @@ function hasEnabledSmartDischargingAutomation() {
 }
 
 function hasEnabledLocalAutomation() {
-    return hasEnabledSmartChargingAutomation() || hasEnabledSmartDischargingAutomation() || Boolean(piOneOffPlan());
+    return hasEnabledSmartChargingAutomation() || hasEnabledSmartDischargingAutomation() || Boolean(piOneOffPlan()) ||
+        document.getElementById('toggle-rolling-schedule')?.checked === true;
 }
 
 function resetAutomationApplyButton(button) {
@@ -2992,6 +3284,8 @@ async function evaluateLocalAutomations(btn = null, isStartup = false, oneOffOnl
     const isAutoPrice = document.documentElement.querySelector('#toggle-auto-price')?.checked;
     const isAutoDispatch = document.documentElement.querySelector('#toggle-auto-dispatch')?.checked === true;
     const isAutoExport = document.documentElement.querySelector('#toggle-auto-export')?.checked;
+    const rolling = document.getElementById('toggle-rolling-schedule')?.checked === true;
+    const chargeCutoffMode = document.getElementById('charge-cutoff-mode')?.value === 'Standby' ? 'Standby' : 'Backup';
     const weeklyForce = getWeeklyForceConfig();
     const weeklyDischarge = getWeeklyDischargeConfig();
     const pauseDischargeDuringDispatch = document.getElementById('toggle-discharge-pause-dispatch')?.checked !== false;
@@ -3031,6 +3325,8 @@ async function evaluateLocalAutomations(btn = null, isStartup = false, oneOffOnl
         weeklyDischargeDays: weeklyDischarge.days,
         targetSoc: parseInt(document.getElementById('target-soc-limit')?.value || 80),
         applyLimit: document.getElementById('toggle-soc-limit')?.checked || false,
+        rollingSchedule: rolling,
+        chargeCutoffMode,
         autoResume: document.getElementById('toggle-auto-resume')?.checked || false,
         dispatchSocLimit: parseInt(document.getElementById('dispatch-soc-limit')?.value || 80),
         applyDispatchLimit: document.getElementById('toggle-dispatch-soc-limit')?.checked || false,
@@ -3044,7 +3340,26 @@ async function evaluateLocalAutomations(btn = null, isStartup = false, oneOffOnl
     localStorage.setItem('foxAutomations', JSON.stringify(automationConfig));
     if (window.linuxRuntime && window.linuxRole !== 'worker') {
         await updateLinuxState({ automations: automationConfig });
+        resetAutomationApplyButton(btn);
+        return true;
     }
+    if (rolling && isAutoDispatch && (!automationDispatchAt ||
+        Date.now() - automationDispatchAt > (3 * getEffectiveOctopusRefreshInterval() + 60) * 1000)) {
+        nextRollingScheduleAt = Date.now() + 60_000;
+        resetAutomationApplyButton(btn);
+        return false;
+    }
+    if (chargeCutoffMode === 'Backup' && window.foxCutoffBackupSupported === undefined &&
+        document.getElementById('charge-cutoff-mode')?.value === 'Backup') {
+        isCurrentlyUpdatingMode = true;
+        try { await fetchFoxSchedules({ refreshMode: false }); }
+        finally { isCurrentlyUpdatingMode = false; }
+        if (pendingAutomationEvaluation) {
+            pendingAutomationEvaluation = false;
+            return evaluateLocalAutomations(btn, isStartup, oneOffOnly);
+        }
+    }
+    const cutoffBackup = chargeCutoffMode === 'Backup' && window.foxCutoffBackupSupported === true;
     
     // Toggle borders when user clicks apply
     const blockUnified = document.getElementById('block-unified-auto');
@@ -3061,147 +3376,49 @@ async function evaluateLocalAutomations(btn = null, isStartup = false, oneOffOnl
     const minSoc = Math.max(11, parseInt(document.getElementById('adv-min-soc')?.value || 11));
     const fdPwr = parseInt(document.getElementById('adv-fd-pwr')?.value || 5000);
 
-    // Create a 1440-minute timeline to resolve overlapping priorities beautifully
-    let timeline = new Array(1440).fill(null);
-
-    const fillTimeline = (startDt, endDt, mode, soc, ruleSource = null, conflictOptions = {}) => {
-        let sMins = startDt.getHours() * 60 + startDt.getMinutes();
-        let eMins = endDt.getHours() * 60 + endDt.getMinutes();
-        
-        if (ruleSource === 'dispatch') {
-            const rounded = getRoundedSmartDispatchMinutes(startDt, endDt);
-            sMins = rounded.startMinute;
-            eMins = rounded.endMinute;
-        }
-        
-        if (eMins === 0 && endDt.getTime() > startDt.getTime()) eMins = 1440; // Treat exactly midnight as 1440
-        
-        // Clear Auto-Resume memory after the fulfilled block has ended.
-        if (window.fulfilledSchedule && now.getTime() >= window.fulfilledSchedule.until) {
-            window.fulfilledSchedule = null;
-        }
-        
-        const fill = (start, end) => {
-            for (let i = start; i < end; i++) {
-                // If Auto-Resume already finished this source, suppress only the
-                // affected minutes. Higher-priority dispatch periods remain intact.
-                if (mode === 'ForceCharge' && window.fulfilledSchedule?.source === ruleSource) {
-                    const minuteTime = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, i).getTime();
-                    if (isScheduleMinuteSuppressed(window.fulfilledSchedule, ruleSource, minuteTime)) continue;
-                }
-                
-                timeline[i] = resolveAutomationMinute(
-                    timeline[i],
-                    { workMode: mode, finalFdSoc: soc, source: ruleSource },
-                    conflictOptions
-                );
-            }
-        };
-        
-        if (['dispatch', 'price', 'export'].includes(ruleSource)) {
-            for (const [start, end] of getSmartDispatchMinuteRanges(startDt, endDt, ruleSource === 'dispatch')) fill(start, end);
-        } else if (sMins >= eMins && eMins !== 1440) { // Crosses midnight
-            fill(sMins, 1440);
-            if (eMins > 0) fill(0, eMins);
-        } else {
-            fill(sMins, eMins);
-        }
+    if (window.fulfilledSchedule && (now.getTime() >= window.fulfilledSchedule.until || cutoffBackup)) {
+        window.fulfilledSchedule = null;
+    }
+    const timelineOptions = {
+        isAutoPrice, isAutoDispatch, isAutoExport, cutoffBackup, weeklyForce, weeklyDischarge, oneOff,
+        automationDispatches, pauseDischargeDuringDispatch, disableForcedChargeDuringDischarge,
+        applyLimit, targetSoc, applyDispatchLimit, dispatchSocLimit, minSoc
     };
-
-    // 1. Target Price Check (Lower priority - forms the base off-peak schedule)
-    if (isAutoPrice && window.importRates?.length) {
-        const threshold = parseFloat(document.getElementById('price-threshold').value || 0);
-        const limitTime = new Date(now.getTime() + 24 * 60 * 60 * 1000); 
-        let current = null;
-        const soc = applyLimit ? targetSoc : 100;
-        
-        getTariffSlotsForDate(window.importRates, now)
-            .filter(r => new Date(r.valid_to) > now && new Date(r.valid_from) <= limitTime && new Date(r.valid_from).getDate() === now.getDate())
-            .sort((a,b) => new Date(a.valid_from) - new Date(b.valid_from))
-            .forEach(r => {
-                if (r.value_inc_vat <= threshold) {
-                    if (!current) current = { start: new Date(r.valid_from), end: new Date(r.valid_to) };
-                    else if (current.end.getTime() === new Date(r.valid_from).getTime()) current.end = new Date(r.valid_to);
-                    else {
-                        if(current.end > now) fillTimeline(current.start, current.end, "ForceCharge", soc, "price");
-                        current = { start: new Date(r.valid_from), end: new Date(r.valid_to) };
-                    }
-                }
-            });
-        if (current && current.end > now) fillTimeline(current.start, current.end, "ForceCharge", soc, "price");
-    }
-
-    // Weekly forced charge runs even when Octopus tariff data is unavailable.
-    const weeklyPeriods = getWeeklyForcedChargePeriods(weeklyForce, now, applyLimit ? targetSoc : 100);
-    weeklyPeriods.forEach(weeklyPeriod => {
-        fillTimeline(
-            new Date(now.getFullYear(), now.getMonth(), now.getDate(), weeklyPeriod.startHour, weeklyPeriod.startMinute),
-            new Date(now.getFullYear(), now.getMonth(), now.getDate(), weeklyPeriod.endHour, weeklyPeriod.endMinute),
-            weeklyPeriod.workMode,
-            weeklyPeriod.extraParam.fdSoc,
-            weeklyPeriod.extraParam.schSource
-        );
-    });
-
-    for (const slot of oneOff?.active || []) {
-        for (const [start, end] of window.oneOffCharge.ranges(slot, now.getTime() / 1000)) {
-            for (let minute = start; minute < end; minute++) {
-                timeline[minute] = { workMode: 'ForceCharge', finalFdSoc: applyLimit ? targetSoc : 100, source: 'oneOff' };
-            }
-        }
-    }
-
-    // 3. Dispatch Check (Higher priority - overrides target-price and weekly charge blocks)
-    if (isAutoDispatch) {
-        const soc = applyDispatchLimit ? dispatchSocLimit : 100;
-        getUpcomingSmartDispatches(automationDispatches, now).forEach(dispatch => {
-            fillTimeline(dispatch.start, dispatch.end, "ForceCharge", soc, "dispatch");
-        });
-    }
-
-    const dischargeConflictOptions = {
-        pauseDischargeDuringDispatch,
-        disableForcedChargeDuringDischarge
-    };
-
-    // 4. Scheduled discharging can replace ordinary forced charging, while
-    // Smart Dispatch remains protected when the default pause toggle is on.
-    getWeeklyForcedDischargePeriods(weeklyDischarge, now, minSoc).forEach(dischargePeriod => {
-        fillTimeline(
-            new Date(now.getFullYear(), now.getMonth(), now.getDate(), dischargePeriod.startHour, dischargePeriod.startMinute),
-            new Date(now.getFullYear(), now.getMonth(), now.getDate(), dischargePeriod.endHour, dischargePeriod.endMinute),
-            dischargePeriod.workMode,
-            dischargePeriod.extraParam.fdSoc,
-            dischargePeriod.extraParam.schSource,
-            dischargeConflictOptions
-        );
-    });
-
-    // 5. Export-price discharging is independent of target-price charging.
-    if (isAutoExport && window.exportRates?.length) {
-        const expThreshold = parseFloat(document.getElementById('export-threshold').value || 99);
-        const limitTime = new Date(now.getTime() + 24 * 60 * 60 * 1000);
-        let currentExp = null;
-
-        getTariffSlotsForDate(window.exportRates, now)
-            .filter(r => new Date(r.valid_to) > now && new Date(r.valid_from) <= limitTime && new Date(r.valid_from).getDate() === now.getDate())
-            .sort((a,b) => new Date(a.valid_from) - new Date(b.valid_from))
-            .forEach(r => {
-                if (r.value_inc_vat >= expThreshold) {
-                    if (!currentExp) currentExp = { start: new Date(r.valid_from), end: new Date(r.valid_to) };
-                    else if (currentExp.end.getTime() === new Date(r.valid_from).getTime()) currentExp.end = new Date(r.valid_to);
-                    else {
-                        if(currentExp.end > now) fillTimeline(currentExp.start, currentExp.end, "ForceDischarge", minSoc, "export", dischargeConflictOptions);
-                        currentExp = { start: new Date(r.valid_from), end: new Date(r.valid_to) };
-                    }
-                }
-            });
-        if (currentExp && currentExp.end > now) fillTimeline(currentExp.start, currentExp.end, "ForceDischarge", minSoc, "export", dischargeConflictOptions);
-    }
-
+    const timeline = buildAutomationTimeline(now, timelineOptions, rolling);
     // Reconstruct continuous groups. FoxESS merges adjacent periods when mode
     // and SOC match, even if the app's internal source label is different.
-    const groups = prioritizeAutomationGroups(buildScheduleGroupsFromTimeline(timeline, minSoc, fdPwr), now);
+    const todayGroups = buildScheduleGroupsFromTimeline(timeline, minSoc, fdPwr, cutoffBackup);
+    let rollingPlan = null;
+    if (rolling) {
+        const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+        const tomorrowGroups = buildScheduleGroupsFromTimeline(
+            buildAutomationTimeline(tomorrow, timelineOptions, true), minSoc, fdPwr, cutoffBackup
+        );
+        rollingPlan = selectRollingSchedule(todayGroups, tomorrowGroups, now);
+    }
+    const groups = rollingPlan?.groups ?? prioritizeAutomationGroups(todayGroups, now);
+    nextRollingScheduleAt = rollingPlan?.boundary ?? Infinity;
+    const dayPlan = rollingPlan && {
+        endsAt: rollingPlan.endsAt, rows: rollingPlan.rows,
+        backupUnavailable: chargeCutoffMode === 'Backup' && !cutoffBackup
+    };
+    renderRollingDayPlan(dayPlan);
+    const expected = scheduleFingerprint(prepareFoxSchedulePayload(groups).activeGroups);
+    const showConfirmation = async resultGroups => {
+        if (dayPlan) {
+            confirmedRollingFingerprint = expected;
+            for (const row of dayPlan.rows) if (row.state === 'pending') row.state = 'confirmed';
+            renderRollingDayPlan(dayPlan);
+        } else {
+            confirmedRollingFingerprint = null;
+        }
+        if (window.linuxRuntime && window.linuxRole === 'worker') {
+            const status = dayPlan && rollingPlan.queued ? 'partial' : isAutoDispatch ? 'confirmed' : 'disabled';
+            await publishLinuxDispatchSnapshot(automationDispatches, status, {
+                scheduleFingerprint: scheduleFingerprint(resultGroups), dayPlan
+            });
+        }
+    };
 
     // Keep source information locally because FoxESS strips unknown metadata and
     // may merge adjacent periods with identical mode/SOC values.
@@ -3209,33 +3426,28 @@ async function evaluateLocalAutomations(btn = null, isStartup = false, oneOffOnl
 
     // If running on startup, check if schedules already match to avoid redundant API hits
     if (isStartup && window.activeFoxGroups && (!oneOff || oneOff.key === piOneOffConfirmedKey)) {
-        // Include fdSoc in stringification to ensure hardware limits match
-        const mapGroup = g => `${g.startHour}:${g.startMinute}-${g.endHour}:${g.endMinute}-${g.workMode}-${g.extraParam?.fdSoc || 100}`;
-        const localStr = prepareFoxSchedulePayload(groups).activeGroups.map(mapGroup).sort().join('|');
-        const remoteStr = window.activeFoxGroups.filter(isActiveFoxSchedule).map(mapGroup).sort().join('|');
-        if (localStr === remoteStr) {
+        if (expected === scheduleFingerprint(window.activeFoxGroups) && groups.length <= 5) {
             if (oneOff && ['confirmed', 'disabled'].includes(window.linuxDispatchSnapshot?.status)
                 && scheduleFingerprint(groups) === scheduleFingerprint(window.activeFoxGroups)) return true;
             try {
-                await fetchFoxSchedules({ expectedGroups: groups, attempts: 1, freshSchedule: Boolean(oneOff) });
+                if (!rollingPlan || confirmedRollingFingerprint !== expected) {
+                    await fetchFoxSchedules({
+                        expectedGroups: groups, attempts: 1,
+                        freshSchedule: Boolean(oneOff) || Boolean(rollingPlan && window.linuxRole === 'worker')
+                    });
+                }
             } catch {
                 // The cached schedule is no longer authoritative. Rewrite and verify below.
                 return evaluateLocalAutomations(btn, false);
             }
             console.log("Startup Check: FoxESS freshly confirmed the automation schedules.");
-            if (window.linuxRuntime && window.linuxRole === 'worker') {
-                await publishLinuxDispatchSnapshot(
-                    automationDispatches,
-                    isAutoDispatch ? 'confirmed' : 'disabled',
-                    { scheduleFingerprint: scheduleFingerprint(groups) }
-                );
-            }
+            await showConfirmation(groups);
             return true;
         }
     }
 
     try {
-        const result = await pushGroupsToFoxESS(groups, 3, oneOff);
+        const result = await pushGroupsToFoxESS(groups, 3, oneOff, rollingPlan?.boundary);
         if (oneOff) {
             if (!oneOff.active.length) {
                 piOneOffState = await requestPiOneOffCharge({ action: 'settled', revision: oneOff.revision }, true);
@@ -3246,17 +3458,12 @@ async function evaluateLocalAutomations(btn = null, isStartup = false, oneOffOnl
             if (!result.droppedCount) piOneOffConfirmedKey = oneOff.key;
         }
         if (result.droppedCount > 0) throw new Error('FoxESS applied only five periods. Reduce automation periods; the full schedule is not confirmed.');
-        if (window.linuxRuntime && window.linuxRole === 'worker') {
-            await publishLinuxDispatchSnapshot(
-                automationDispatches,
-                isAutoDispatch ? 'confirmed' : 'disabled',
-                { scheduleFingerprint: scheduleFingerprint(result.groups) }
-            );
-        }
+        await showConfirmation(result.groups);
     } catch (error) {
-        if (window.linuxRuntime && window.linuxRole === 'worker' && isAutoDispatch) {
+        confirmedRollingFingerprint = null;
+        if (window.linuxRuntime && window.linuxRole === 'worker' && (isAutoDispatch || dayPlan)) {
             try {
-                await publishLinuxDispatchSnapshot(automationDispatches, 'failed', { error: error.message });
+                await publishLinuxDispatchSnapshot(automationDispatches, 'failed', { error: error.message, dayPlan });
             } catch (publishError) {
                 console.warn('Unable to publish the failed Smart Dispatch state.', publishError);
             }
@@ -3590,6 +3797,8 @@ window.addEventListener('automation-resumed', () => {
     lastDispatchesStr = null;
     window.fulfilledSchedule = null;
     piOneOffDispatchAt = 0;
+    automationDispatchAt = 0;
+    confirmedRollingFingerprint = null;
     piOneOffConfirmedKey = null;
     if ((!window.linuxRuntime || window.linuxRole === 'worker') && globalFoxSN && globalGasUrl) {
         void (async () => { await fetchFoxSchedules(); await initDashboard(true); })()

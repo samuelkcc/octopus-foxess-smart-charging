@@ -377,6 +377,23 @@ try {
   assert.equal(confirmedDispatchState.scheduleFingerprint, 'schedule-b');
   assert.ok(confirmedDispatchState.confirmedAt);
 
+  const partialPlan = await fetch(`http://127.0.0.1:${port}/api/dispatch-snapshot`, {
+    method: 'POST',
+    headers: workerHeaders,
+    body: JSON.stringify({ dispatches: dispatchB, status: 'partial', dayPlan: {
+      endsAt: Date.parse('2026-09-03T00:00Z'), backupUnavailable: false, rows: [
+        { start: 330, end: 1410, mode: 'SelfUse', state: 'confirmed', extra: 'Discard this field' },
+        { start: 1410, end: 1440, mode: 'ForceCharge', state: 'queued', after: 'Backup' }
+      ]
+    } })
+  });
+  assert.equal(partialPlan.status, 200);
+  const partialState = await partialPlan.json();
+  assert.equal(partialState.confirmedAt, null);
+  assert.deepEqual(partialState.dayPlan.rows.map(({mode, state, after}) => [mode,state,after]),
+    [['SelfUse','confirmed',null],['ForceCharge','queued','Backup']]);
+  assert(!Object.hasOwn(partialState.dayPlan.rows[0], 'extra'));
+
   const invalidDispatchUpdate = await fetch(`http://127.0.0.1:${port}/api/dispatch-snapshot`, {
     method: 'POST',
     headers: workerHeaders,

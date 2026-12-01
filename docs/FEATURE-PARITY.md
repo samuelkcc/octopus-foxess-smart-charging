@@ -1,3 +1,11 @@
+# 2.8.0 computer and web schedule review
+
+Pi, Windows Portable and Web share the rolling plan and cutoff settings.
+The Pi and Windows background worker publishes the day plan after official REST confirmation.
+The Web browser owns the plan and needs to stay open and awake.
+Mocks cover explicit Self-Use, queue refill, cross-midnight dispatch and rejection of an unequal cut-off mode.
+Physical inverter and native Windows execution remain unverified.
+
 # 2.7.1 ESP32 charge cut-off review
 
 The ESP32 offers Backup and Standby after the force-charge target SOC.

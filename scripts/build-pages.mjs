@@ -2,7 +2,8 @@
 import {mkdir,readFile,writeFile,cp} from 'node:fs/promises';
 import path from 'node:path';
 const root=process.cwd(),out=path.join(root,'_site'),version=JSON.parse(await readFile('package.json','utf8')).version;
-const download=`https://github.com/samuelkcc/octopus-foxess-smart-charging/releases/download/esp32-${version}/`;
+const espVersion=JSON.parse(await readFile('esp32/ota-release.json','utf8')).version;
+const download=`https://github.com/samuelkcc/octopus-foxess-smart-charging/releases/download/esp32-${espVersion}/`;
 await mkdir(out,{recursive:true});
 for(const file of ['index.html','guide.html','gallery.html','site.css','site.js','guide.js']){const text=(await readFile('website/'+file,'utf8')).replaceAll('/*VERSION*/',version).replaceAll('/*DOWNLOAD*/',download);await writeFile(path.join(out,file),text);}
 await cp('linux/octopus-foxess.svg',path.join(out,'octopus-foxess.svg'));

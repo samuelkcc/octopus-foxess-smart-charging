@@ -290,7 +290,7 @@ window.installSharedConnections = ({grid,account,service,worker,extras=[]}) => {
   const schedules=grid('schedules');
   const programmed=adoptId('section-foxess-mode',panel('Inverter mode and schedule',true));
   const modeRow=make('div','next-mode-row');modeRow.append(make('span','','Current mode'),byId('current-work-mode'),button('Refresh schedule',()=>void fetchFoxSchedules(),true));
-  programmed.append(modeRow,byId('fox-error'),byId('fox-success'),byId('fox-active-schedules'));schedules.append(programmed);
+  programmed.append(modeRow,byId('rolling-day-plan'),byId('rolling-day-status'),byId('fox-error'),byId('fox-success'),byId('fox-active-schedules'));schedules.append(programmed);
   const oneOffHost=byId('one-off-charge-panel');
   oneOffHost.classList.add('next-panel','wide');
   schedules.append(oneOffHost);
@@ -317,7 +317,9 @@ window.installSharedConnections = ({grid,account,service,worker,extras=[]}) => {
   chargeBody.append(byId('price-target-times'));
   chargeBody.append(toggle('toggle-weekly-force','Weekly charge schedule'),group(field('weekly-force-start','Start time'),field('weekly-force-end','End time')),days('weekly-force-day'));
   chargeBody.append(group(toggle('toggle-soc-limit','Set ordinary charge limit'),field('target-soc-limit','Ordinary target SOC (%)')));
-  chargeBody.append(toggle('toggle-auto-resume','Auto-Resume Self-Use','End an ordinary charge at its target. Keep an active Smart Dispatch.'));
+  chargeBody.append(toggle('toggle-rolling-schedule','Rolling 24-hour schedule','Preload the current and next periods. Write Self-Use explicitly and queue later periods when five are stored.'));
+  chargeBody.append(field('charge-cutoff-mode','After charging cut-off'));
+  chargeBody.append(toggle('toggle-auto-resume','Auto-Resume Self-Use','End an ordinary charge at its target when using Standby. Keep an active Smart Dispatch.'));
   charging.append(chargeBody);
   const chargeActions=make('div','next-actions');chargeActions.append(button('Hardware limits',()=>{byId('adv-v3-modal').style.display='flex';},true),byId('btn-save-unified'));charging.append(chargeActions);rules.append(charging);
   const discharging=adoptId('section-smart-discharging',panel('Discharging rules'));

@@ -1,3 +1,17 @@
+# 2.8.0 — Rolling schedules on Pi, Windows and Web
+
+Enable **Rolling 24-hour schedule** in **Automations** to schedule Self-Use explicitly.
+Open **Schedules** to see the full plan, confirmed periods and queued periods.
+The scheduler preloads up to five periods and refills the queue as periods end.
+Smart Dispatch keeps priority during overlapping charging periods.
+
+In **After charging cut-off**, choose **Backup** or **Standby**.
+Backup is the default. If FoxESS does not report Backup support, the scheduler uses Standby.
+Keep the computer service active on Windows. Keep the Web browser open and awake.
+
+Tests cover queue refill, cross-midnight dispatch and Backup readback.
+Physical inverter operation and native Windows execution remain unverified.
+
 # 2.7.1 — Backup or Standby after charging cut-off
 
 In ESP32 **Automations → After charging cut-off**, select **Backup** or **Standby**.

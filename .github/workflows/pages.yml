@@ -31,9 +31,21 @@ jobs:
         env:
           OCTOPUS_UI_COMMIT: ${{ github.sha }}
       - name: Build ESP32 deployment website
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sh scripts/build-esp32-firmware-ci.sh
-          npm run build:esp32-deploy
+          esp_version=$(node -p "require('./esp32/ota-release.json').version")
+          if test "$esp_version" = "$(node -p "require('./package.json').version")"; then
+            sh scripts/build-esp32-firmware-ci.sh
+            npm run build:esp32-deploy
+          else
+            name="SmartCharging-ESP32-Web-Deploy-$esp_version.zip"
+            gh release download "esp32-$esp_version" --pattern "$name" --dir .build
+            gh release download "esp32-$esp_version" --pattern SHA256SUMS.txt --output .build/esp32-pages.sha
+            (cd .build && grep -F "  $name" esp32-pages.sha | sha256sum -c -)
+            unzip -q ".build/$name" -d dist
+            cmp dist/esp32-deploy/firmware/ota.json esp32/ota-release.json
+          fi
       - run: npm run build:pages
       - uses: actions/upload-pages-artifact@v3
         with:
