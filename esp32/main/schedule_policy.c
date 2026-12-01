@@ -16,6 +16,31 @@ bool sc_schedule_group_enabled(const cJSON *group) {
     return !(cJSON_IsString(mode)&&!strcmp(mode->valuestring,"SelfUse")&&integer(group,"startHour",23)==0&&
         integer(group,"startMinute",59)==0&&integer(group,"endHour",23)==0&&integer(group,"endMinute",59)==0);
 }
+const char *sc_schedule_after_cutoff_mode(const cJSON *group) {
+    const cJSON *extra = cJSON_GetObjectItemCaseSensitive(group, "extraParam");
+    const cJSON *mode = cJSON_GetObjectItemCaseSensitive(extra, "secondWorkMode");
+    if (!mode) mode = cJSON_GetObjectItemCaseSensitive(group, "secondWorkMode");
+    return cJSON_IsString(mode) && mode->valuestring[0] ? mode->valuestring : NULL;
+}
+
+bool sc_schedule_reports_charge_cutoff_backup(const cJSON *result) {
+    const cJSON *properties = cJSON_GetObjectItemCaseSensitive(result, "properties");
+    const cJSON *cutoff = cJSON_GetObjectItem(properties, "secondWorkMode");
+    const cJSON *modes = cJSON_GetObjectItemCaseSensitive(cutoff, "enumList"), *mode;
+    if (cJSON_IsArray(modes)) {
+        cJSON_ArrayForEach(mode, modes)
+            if (cJSON_IsString(mode) && !strcmp(mode->valuestring, "Backup")) return true;
+        return false;
+    }
+    const cJSON *groups = cJSON_GetObjectItemCaseSensitive(result, "groups"), *group;
+    cJSON_ArrayForEach(group, groups) {
+        mode = cJSON_GetObjectItemCaseSensitive(group, "workMode");
+        const char *after_cutoff = sc_schedule_after_cutoff_mode(group);
+        if (sc_schedule_group_enabled(group) && cJSON_IsString(mode) && !strcmp(mode->valuestring, "ForceCharge") &&
+            after_cutoff && !strcmp(after_cutoff, "Backup")) return true;
+    }
+    return false;
+}
 static bool interval(const cJSON *group,int *start,int *end) {
     int sh=integer(group,"startHour",23),sm=integer(group,"startMinute",59),eh=integer(group,"endHour",23),em=integer(group,"endMinute",59);
     const cJSON *mode=cJSON_GetObjectItemCaseSensitive(group,"workMode");

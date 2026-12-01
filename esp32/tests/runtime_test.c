@@ -34,6 +34,7 @@ static double mock_soc=65;
 static bool rule_store_failure, one_off_store_failure;
 static bool invalid_dispatch,limited,intent_failure,bad_readback,revise_on_write,fixed_tariff,mirror_mode;
 static bool delayed_confirm;static unsigned stale_reads;
+static bool charge_cutoff_supported, return_standby;
 static int day_reads,night_reads;static int64_t last_octopus_read=-60000000;
 static bool device_error, expired_token; static int device_reads,auth_reads;
 static cJSON *inverter,*new_dispatch;
@@ -53,7 +54,17 @@ esp_err_t nvs_erase_key(nvs_handle_t h,const char *key){(void)h;free(*slot(key))
 esp_err_t nvs_commit(nvs_handle_t h){(void)h;return ESP_OK;}
 void nvs_close(nvs_handle_t h){(void)h;}
 bool sc_schedule_recovery_pending(void){return false;}
-cJSON *sc_schedule_read(const sc_config_t *config,int *http){(void)config;reads++;*http=200;if((bad_readback&&writes)||stale_reads){if(stale_reads)stale_reads--;return cJSON_CreateArray();}return cJSON_Duplicate(inverter,true);}
+cJSON *sc_schedule_read(const sc_config_t *config,int *http,bool *supports_cutoff){
+ (void)config;reads++;*http=200;
+ if(supports_cutoff)*supports_cutoff=charge_cutoff_supported;
+ if((bad_readback&&writes)||stale_reads){if(stale_reads)stale_reads--;return cJSON_CreateArray();}
+ cJSON *copy=cJSON_Duplicate(inverter,true),*group;
+ if(return_standby)cJSON_ArrayForEach(group,copy){
+  cJSON *mode=cJSON_GetObjectItem(cJSON_GetObjectItem(group,"extraParam"),"secondWorkMode");
+  if(cJSON_IsString(mode))cJSON_SetValuestring(mode,"Standby");
+ }
+ return copy;
+}
 bool sc_schedule_program(const sc_config_t *config,const cJSON *groups,int *http){(void)config;assert(stored_intent&&"Durable intent required before any write");assert(!sc_runtime_paused());assert(cJSON_GetArraySize(groups)<=5);writes++;if(delayed_confirm)stale_reads=2;*http=200;cJSON_Delete(inverter);inverter=cJSON_Duplicate(groups,true);if(revise_on_write){revise_on_write=false;cJSON *state=sc_runtime_state();cJSON *rules=cJSON_Duplicate(cJSON_GetObjectItem(state,"rules"),true);cJSON_SetNumberValue(cJSON_GetObjectItem(rules,"dispatch_soc"),80);cJSON_SetBoolValue(cJSON_GetObjectItem(rules,"dispatch_soc_enabled"),true);assert(sc_runtime_update(rules));cJSON_Delete(rules);cJSON_Delete(state);}return true;}
 cJSON *sc_cloud_read(const sc_config_t *config,bool fox,const char *path,const cJSON *body,const char *token,int *http,int *retry){(void)config;(void)token;*http=200;*retry=0;
  if(fox){telemetry_reads++;cJSON *out=cJSON_Parse("{\"errno\":0,\"result\":[{\"datas\":[{\"variable\":\"SoC\",\"value\":65},{\"variable\":\"pvPower\",\"value\":0},{\"variable\":\"loadsPower\",\"value\":0.5}]}]}");cJSON_SetNumberValue(cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(out,"result"),0),"datas"),0),"value"),mock_soc);return out;}
@@ -71,6 +82,55 @@ cJSON *sc_cloud_read(const sc_config_t *config,bool fox,const char *path,const c
 }
 static void step(int seconds){wall+=seconds;ticks+=(int64_t)seconds*1000000;sc_config_t config={0};strcpy(config.account,"A-TEST");sc_runtime_tick(&config,true);}
 static cJSON *rules(void){cJSON *s=sc_runtime_state(),*r=cJSON_Duplicate(cJSON_GetObjectItem(s,"rules"),true);cJSON_Delete(s);return r;}
+static void charge_cutoff_backup_test(void) {
+ cJSON *r=rules();
+ assert(!strcmp(cJSON_GetObjectItem(r,"charge_cutoff_mode")->valuestring,"Backup"));
+ cJSON_SetBoolValue(cJSON_GetObjectItem(r,"enabled"),true);
+ cJSON_SetBoolValue(cJSON_GetObjectItem(r,"weekly_charge"),true);
+ assert(sc_runtime_update(r));cJSON_Delete(r);
+ step(60);step(60);
+ assert(writes==1);
+ cJSON *state=sc_runtime_state();
+ assert(strstr(cJSON_GetObjectItem(state,"control_status")->valuestring,"Backup unavailable, using Standby"));
+ assert(cJSON_IsTrue(cJSON_GetObjectItem(state,"confirmed")));
+ assert(!cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(state,"groups"),0),"secondWorkMode"));
+ cJSON_Delete(state);
+
+ charge_cutoff_supported=true;return_standby=true;
+ r=rules();assert(sc_runtime_update(r));cJSON_Delete(r);
+ step(60);
+ assert(writes==1); // Discovered support invalidates the fallback plan before a write.
+ step(5);
+ assert(writes==2);
+ state=sc_runtime_state();
+ assert(!cJSON_IsTrue(cJSON_GetObjectItem(state,"confirmed")));
+ cJSON_Delete(state);
+
+ return_standby=false;
+ step(60);
+ state=sc_runtime_state();
+ assert(writes==2 && cJSON_IsTrue(cJSON_GetObjectItem(state,"confirmed")));
+ cJSON *group;
+ cJSON_ArrayForEach(group,cJSON_GetObjectItem(state,"groups")){
+  const cJSON *mode=cJSON_GetObjectItem(group,"secondWorkMode");
+  assert(cJSON_IsString(mode) && !strcmp(mode->valuestring,"Backup"));
+ }
+ cJSON_Delete(state);
+ r=rules();
+ cJSON_SetValuestring(cJSON_GetObjectItem(r,"charge_cutoff_mode"),"Standby");
+ assert(sc_runtime_update(r));cJSON_Delete(r);
+ step(60);
+ state=sc_runtime_state();
+ assert(writes==3 && cJSON_IsTrue(cJSON_GetObjectItem(state,"confirmed")));
+ assert(!cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(state,"groups"),0),"secondWorkMode"));
+ cJSON_Delete(state);
+ r=rules();cJSON_DeleteItemFromObjectCaseSensitive(r,"charge_cutoff_mode");
+ assert(sc_runtime_update(r));cJSON_Delete(r);
+ step(60);
+ r=rules();assert(!strcmp(cJSON_GetObjectItem(r,"charge_cutoff_mode")->valuestring,"Standby"));cJSON_Delete(r);
+ assert(writes==3);
+ puts("Charge cut-off worker: Backup default, compatible fallback, exact readback, Standby selection and old-client saves passed.");
+}
 static void rolling_test(void) {
  wall=sc_timestamp("2026-12-01T09:44:00Z");
  cJSON_Delete(new_dispatch);
@@ -148,13 +208,14 @@ static void one_off_test(void){
 int main(int argc,char **argv){fixed_tariff=argc>1&&!strcmp(argv[1],"fixed");setenv("TZ","GMT0BST,M3.5.0/1,M10.5.0",1);tzset();wall=sc_timestamp("2026-11-05T12:00:00Z");inverter=cJSON_CreateArray();new_dispatch=cJSON_Parse("[{\"startDt\":\"2026-11-05T14:00:00Z\",\"endDt\":\"2026-11-05T14:30:00Z\"}]");bool history_mode=argc>1&&!strcmp(argv[1],"history");
  if(history_mode){flash_present=true;memset(flash_memory,0xff,sizeof(flash_memory));}
  bool legacy_mode=argc>1&&!strcmp(argv[1],"legacy");
- if(legacy_mode){cJSON *old=sc_rules_default();cJSON_DeleteItemFromObjectCaseSensitive(old,"charge_soc_enabled");cJSON_DeleteItemFromObjectCaseSensitive(old,"history_flash_enabled");cJSON_DeleteItemFromObjectCaseSensitive(old,"pause_discharge_dispatch");cJSON_DeleteItemFromObjectCaseSensitive(old,"discharge_overrides_charge");cJSON_SetBoolValue(cJSON_GetObjectItem(old,"enabled"),true);cJSON_SetBoolValue(cJSON_GetObjectItem(old,"paused"),true);cJSON_SetNumberValue(cJSON_GetObjectItem(old,"history_days"),90);stored_rules=cJSON_PrintUnformatted(old);cJSON_Delete(old);}
+ if(legacy_mode){cJSON *old=sc_rules_default();cJSON_DeleteItemFromObjectCaseSensitive(old,"charge_cutoff_mode");cJSON_DeleteItemFromObjectCaseSensitive(old,"charge_soc_enabled");cJSON_DeleteItemFromObjectCaseSensitive(old,"history_flash_enabled");cJSON_DeleteItemFromObjectCaseSensitive(old,"pause_discharge_dispatch");cJSON_DeleteItemFromObjectCaseSensitive(old,"discharge_overrides_charge");cJSON_SetBoolValue(cJSON_GetObjectItem(old,"enabled"),true);cJSON_SetBoolValue(cJSON_GetObjectItem(old,"paused"),true);cJSON_SetNumberValue(cJSON_GetObjectItem(old,"history_days"),90);stored_rules=cJSON_PrintUnformatted(old);cJSON_Delete(old);}
  mirror_mode=argc>1&&!strcmp(argv[1],"mirror");
  bool deployment_mode=argc>1&&!strcmp(argv[1],"deployment");
  if(!legacy_mode&&!deployment_mode){cJSON *r=sc_rules_default();stored_rules=cJSON_PrintUnformatted(r);cJSON_Delete(r);}
  sc_runtime_init();assert(!sc_runtime_claim_octopus_setup());
  if(argc>1&&!strcmp(argv[1],"one-off")){one_off_test();return 0;}
  if(argc>1&&!strcmp(argv[1],"rolling")){rolling_test();return 0;}
+ if(argc>1&&!strcmp(argv[1],"cutoff-backup")){charge_cutoff_backup_test();return 0;}
  if(deployment_mode){
   sc_config_t c={0};strcpy(c.account,"A-TEST");
   sc_runtime_tick(&c,false);assert(!sc_runtime_enabled()&&!writes&&!stored_rules);
@@ -237,7 +298,7 @@ int main(int argc,char **argv){fixed_tariff=argc>1&&!strcmp(argv[1],"fixed");set
   step(120);assert(writes==previous_writes);assert(stored_rules);cJSON *saved=cJSON_Parse(stored_rules);assert(cJSON_IsFalse(cJSON_GetObjectItem(saved,"enabled")));cJSON_Delete(saved);
   puts("USB network setup disables only enablement, preserves Pause/rules, persists and blocks schedule writes.");return 0;
  }
- if(legacy_mode){cJSON *r=rules();assert(cJSON_IsTrue(cJSON_GetObjectItem(r,"enabled")));assert(cJSON_IsTrue(cJSON_GetObjectItem(r,"paused")));assert(cJSON_IsFalse(cJSON_GetObjectItem(r,"history_flash_enabled")));assert(cJSON_GetObjectItem(r,"history_days")->valueint==60);cJSON_Delete(r);assert(!flash_writes&&!flash_erases);puts("Legacy rules migrated without resetting automation or Pause; new History saving remains off.");return 0;}
+ if(legacy_mode){cJSON *r=rules();assert(!strcmp(cJSON_GetObjectItem(r,"charge_cutoff_mode")->valuestring,"Backup"));assert(cJSON_IsTrue(cJSON_GetObjectItem(r,"enabled")));assert(cJSON_IsTrue(cJSON_GetObjectItem(r,"paused")));assert(cJSON_IsFalse(cJSON_GetObjectItem(r,"history_flash_enabled")));assert(cJSON_GetObjectItem(r,"history_days")->valueint==60);cJSON_Delete(r);assert(!flash_writes&&!flash_erases);puts("Legacy rules migrated without resetting automation or Pause; new History saving remains off.");return 0;}
  if(argc>1&&!strcmp(argv[1],"timestamp")){
   cJSON_Delete(new_dispatch);new_dispatch=cJSON_Parse("[{\"startDt\":\"2026-11-06 03:30:00+00:00\",\"endDt\":\"2026-11-06 04:00:00+00:00\"},{\"startDt\":\"2026-11-06 05:00:00+00:00\",\"endDt\":\"2026-11-06 05:26:00+00:00\"}]");
   step(1);step(60);step(60);cJSON *s=sc_runtime_state();assert(cJSON_IsTrue(cJSON_GetObjectItem(s,"dispatch_valid")));const cJSON *rows=cJSON_GetObjectItem(s,"dispatches");assert(cJSON_GetArraySize(rows)==2);assert(!strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(rows,0),"startDt")->valuestring,"2026-11-06T03:30:00+00:00"));assert(!writes);cJSON_Delete(s);

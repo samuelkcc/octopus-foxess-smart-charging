@@ -50,7 +50,7 @@ static int64_t next_attempt;
 static time_t attempt_boundary, day_plan_ends_at;
 static cJSON *day_plan;
 static unsigned day_plan_revision;
-static bool midnight_selected;
+static bool midnight_selected, cutoff_backup_supported;
 static char octopus_status[96] = "Waiting for first Octopus update",
             foxess_status[96] = "Waiting for first FoxESS update",
             control_status[128] = "Automation is not enabled";
@@ -129,6 +129,7 @@ void sc_runtime_init(void) {
     guard = xSemaphoreCreateMutex();
     resume_memory = (sc_resume_state_t){0}; resume_revision = 0; resume_telemetry_at = 0; resume_epoch = 1;
     sc_live_init();
+    cutoff_backup_supported = false;
     first_deployment_pending=rules_are_unset();deployment_retry_at=0;
     preferences = load("rules");
     // Add the opt-in field without resetting existing operator rules on upgrade.
@@ -142,6 +143,8 @@ void sc_runtime_init(void) {
         cJSON_AddBoolToObject(preferences, "charge_soc_enabled", true);
     if (cJSON_IsObject(preferences) && !cJSON_HasObjectItem(preferences, "rolling_schedule"))
         cJSON_AddBoolToObject(preferences, "rolling_schedule", false);
+    if (cJSON_IsObject(preferences) && !cJSON_HasObjectItem(preferences, "charge_cutoff_mode"))
+        cJSON_AddStringToObject(preferences, "charge_cutoff_mode", "Backup");
     cJSON *retention = cJSON_GetObjectItemCaseSensitive(preferences, "history_days");
     if (cJSON_IsNumber(retention) && retention->valuedouble > 60)
         cJSON_SetNumberValue(retention, 60);
@@ -171,6 +174,7 @@ void sc_runtime_credentials_changed(void) {
     tariff_stage = 0;tariff_http=0;tariff_attempt_at=tariff_completed_at=0;tariff_failures=0;
     import_rates_at = export_rates_at = 0;
     dispatch_valid = false;
+    cutoff_backup_supported = false;
     octopus_fault=foxess_fault=false;octopus_http=foxess_http=0;
     confirmed = false;
     dispatch_at = telemetry_at = schedule_at = confirmed_at = 0;
@@ -226,7 +230,10 @@ bool sc_runtime_update_expected(const cJSON *rules, unsigned expected) {
     if (!copy)
         return false;
     xSemaphoreTake(guard, portMAX_DELAY);
-    bool ok = (!expected || expected == revision) && store("rules", copy);
+    bool cutoff_set = cJSON_HasObjectItem(copy, "charge_cutoff_mode") ||
+                      cJSON_AddStringToObject(copy, "charge_cutoff_mode",
+                                            sc_rules_use_cutoff_backup(preferences) ? "Backup" : "Standby");
+    bool ok = cutoff_set && (!expected || expected == revision) && store("rules", copy);
     if (ok) {
         first_deployment_pending=false;
         bool resume = (!b(copy, "paused") && b(preferences, "paused")) ||
@@ -422,6 +429,8 @@ static void publish(time_t now, const cJSON *rules) {
             if (cJSON_IsNumber(value) || cJSON_IsBool(value) || cJSON_IsString(value))
                 cJSON_AddItemToObject(row, keys[i], cJSON_Duplicate(value, true));
         }
+        const char *after_cutoff = sc_schedule_after_cutoff_mode(source_group);
+        if (after_cutoff) cJSON_AddStringToObject(row, "secondWorkMode", after_cutoff);
         cJSON_AddItemToArray(safe_groups, row);
     }
     cJSON_AddItemToObject(out, "import_rates", cJSON_Duplicate(imports, true));
@@ -1113,9 +1122,17 @@ static time_t one_off_boundary(const cJSON *slots, time_t now) {
     }
     return boundary;
 }
+static cJSON *read_current_schedule(const sc_config_t *config, int *http) {
+    bool backup_supported = false;
+    cJSON *groups = sc_schedule_read(config, http, &backup_supported);
+    if (groups) cutoff_backup_supported = backup_supported;
+    return groups;
+}
+
 static void reconcile(const sc_config_t *config, const cJSON *rules, unsigned rev, time_t now) {
     if(sc_ota_blocks_control()){strcpy(control_status,"Firmware update in progress; existing inverter schedule retained");return;}
     bool rolling = b(rules, "rolling_schedule");
+    bool wants_backup = sc_rules_use_cutoff_backup(rules), backup_supported = cutoff_backup_supported;
     const char *hold = !b(rules, "enabled") ? "Automation is not enabled" :
                        sc_runtime_paused() ? "Paused; monitoring continues" : NULL;
     if (hold) strcpy(control_status, hold);
@@ -1144,7 +1161,8 @@ static void reconcile(const sc_config_t *config, const cJSON *rules, unsigned re
     double fresh_soc = !hold && telemetry_at && telemetry_at != resume_telemetry_at ? soc : NAN;
     time_t boundary = one_off_boundary(one_off_slots, now);
     cJSON *plan = sc_automation_plan_with_one_off(rules, dispatches, imports, exports, manual_copy,
-                                                 one_off_slots, now, fresh_soc, hold ? &preview_memory : &resume_memory);
+                                                 one_off_slots, now, fresh_soc, hold ? &preview_memory : &resume_memory,
+                                                 backup_supported);
     cJSON_Delete(one_off_slots);
     if (plan && !hold) resume_telemetry_at = telemetry_at;
     cJSON_Delete(manual_copy);
@@ -1194,7 +1212,7 @@ static void reconcile(const sc_config_t *config, const cJSON *rules, unsigned re
     attempt_dispatch_sequence = dispatch_sequence;
     next_attempt = esp_timer_get_time() + 60000000;
     int http = 0;
-    cJSON *before = sc_schedule_read(config, &http);
+    cJSON *before = read_current_schedule(config, &http);
     if (!before) {
         confirmed = false;
         strcpy(control_status, "Fresh FoxESS schedule read failed; no command sent");
@@ -1204,15 +1222,31 @@ static void reconcile(const sc_config_t *config, const cJSON *rules, unsigned re
     }
     replace(&programmed, cJSON_Duplicate(before, true));
     schedule_at = now;
+    if (wants_backup && backup_supported != cutoff_backup_supported) {
+        confirmed = false;
+        next_attempt = 0;
+        strcpy(control_status, "FoxESS cut-off capability updated; rebuilding the schedule");
+        cJSON_Delete(before);
+        cJSON_Delete(plan);
+        return;
+    }
     if (boundary && time(NULL) >= boundary) {
         cJSON_Delete(before);
         cJSON_Delete(plan);
         return;
     }
     if (!sc_plan_matches(groups, before)) {
-        cJSON *second = sc_schedule_read(config, &http);
+        cJSON *second = read_current_schedule(config, &http);
         bool stable = second && sc_schedules_equal(before, second);
         cJSON_Delete(second);
+        if (wants_backup && backup_supported != cutoff_backup_supported) {
+            confirmed = false;
+            next_attempt = 0;
+            strcpy(control_status, "FoxESS cut-off capability updated; rebuilding the schedule");
+            cJSON_Delete(before);
+            cJSON_Delete(plan);
+            return;
+        }
         if (!stable || !current_revision(rev)) {
             strcpy(control_status, "A newer revision is queued; refresh before writing");
             cJSON_Delete(before);
@@ -1254,7 +1288,7 @@ static void reconcile(const sc_config_t *config, const cJSON *rules, unsigned re
         // without re-sending the write or waiting for the telemetry interval.
         for(unsigned attempt=0;attempt<4;attempt++){
             if(attempt)vTaskDelay(pdMS_TO_TICKS(2000));
-            cJSON_Delete(readback);readback=sc_schedule_read(config,&http);
+            cJSON_Delete(readback);readback=sc_schedule_read(config,&http,NULL);
             schedule_read_http=http;schedule_read_attempts++;
             if(sc_plan_matches(groups,readback)||http==429)break;
         }
@@ -1282,12 +1316,22 @@ static void reconcile(const sc_config_t *config, const cJSON *rules, unsigned re
         strcpy(control_status, "REST matched; persistent intent cleanup failed");
     } else {
         persistence_fault = false;
-        strcpy(control_status,
+        bool cutoff_fallback = false;
+        if (wants_backup && !backup_supported) {
+            const cJSON *group;
+            cJSON_ArrayForEach(group, groups) {
+                const cJSON *mode = cJSON_GetObjectItemCaseSensitive(group, "workMode");
+                if (cJSON_IsString(mode) && !strcmp(mode->valuestring, "ForceCharge")) cutoff_fallback = true;
+            }
+        }
+        const char *status =
                confirmed ? (partial ? (rolling ? "Loaded periods REST-confirmed; remaining periods queued"
                                                : "Selected periods REST-confirmed; five-period capacity omitted ordinary periods")
                                     : "Schedule confirmed by official FoxESS REST")
                          : (sc_runtime_paused() ? "Paused after the in-flight command completed"
-                                                : "New rules queued; fresh reconciliation pending"));
+                                                : "New rules queued; fresh reconciliation pending");
+        snprintf(control_status, sizeof(control_status), "%s%s", status,
+                 confirmed && cutoff_fallback ? "; Backup unavailable, using Standby" : "");
     }
     cJSON_Delete(before);
     cJSON_Delete(plan);
@@ -1362,7 +1406,7 @@ void sc_runtime_tick(const sc_config_t *config, bool network_ready) {
         foxess_poll(config, rules);
         if (refresh_plan && !inflight && us >= fox_not_before) {
             int http = 0;
-            cJSON *read = sc_schedule_read(config, &http);
+            cJSON *read = read_current_schedule(config, &http);
             if (read) { replace(&programmed, read); schedule_at = time(NULL); }
             if (http == 429) fox_not_before = esp_timer_get_time() + 600000000;
             else refresh_plan = false;
@@ -1370,7 +1414,7 @@ void sc_runtime_tick(const sc_config_t *config, bool network_ready) {
         }
         if (!b(rules, "enabled") && us >= next_schedule) {
             int http = 0;
-            cJSON *read = sc_schedule_read(config, &http);
+            cJSON *read = read_current_schedule(config, &http);
             if (read) {
                 replace(&programmed, read);
                 schedule_at = time(NULL);

@@ -11,6 +11,11 @@ static double number(const cJSON *o, const char *k, double fallback) {
     return cJSON_IsNumber(v) && isfinite(v->valuedouble) ? v->valuedouble : fallback;
 }
 static bool flag(const cJSON *o, const char *k) { return cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, k)); }
+bool sc_rules_use_cutoff_backup(const cJSON *rules) {
+    const cJSON *mode = cJSON_GetObjectItemCaseSensitive(rules, "charge_cutoff_mode");
+    return !mode || (cJSON_IsString(mode) && !strcmp(mode->valuestring, "Backup"));
+}
+
 cJSON *sc_rules_default(void) {
     return cJSON_Parse(
         "{\"enabled\":false,\"paused\":false,\"pause_until\":0,\"follow_dispatch\":true,\"charge_price_enabled\":false,"
@@ -18,7 +23,8 @@ cJSON *sc_rules_default(void) {
         "\"charge_start\":1410,\"charge_end\":330,\"charge_days\":127,\"weekly_discharge\":false,\"discharge_start\":"
         "960,\"discharge_end\":1140,\"discharge_days\":127,\"target_soc\":80,\"charge_soc_enabled\":false,\"dispatch_soc_enabled\":false,"
         "\"dispatch_soc\":80,\"min_soc\":11,\"power_w\":5000,\"auto_resume\":false,\"octopus_seconds\":60,\"foxess_"
-        "seconds\":600,\"history_days\":14,\"history_flash_enabled\":false,\"pause_discharge_dispatch\":true,\"discharge_overrides_charge\":true,\"rolling_schedule\":false}");
+        "seconds\":600,\"history_days\":14,\"history_flash_enabled\":false,\"pause_discharge_dispatch\":true,\"discharge_overrides_charge\":true,"
+        "\"rolling_schedule\":false,\"charge_cutoff_mode\":\"Backup\"}");
 }
 bool sc_rules_valid(const cJSON *o) {
     cJSON *defaults = sc_rules_default();
@@ -26,12 +32,16 @@ bool sc_rules_valid(const cJSON *o) {
         cJSON_Delete(defaults);
         return false;
     }
-    int fields = cJSON_GetArraySize(defaults) - !cJSON_HasObjectItem(o, "rolling_schedule");
+    int fields = cJSON_GetArraySize(defaults) - !cJSON_HasObjectItem(o, "rolling_schedule") -
+                 !cJSON_HasObjectItem(o, "charge_cutoff_mode");
     bool valid = cJSON_GetArraySize(o) == fields;
     const cJSON *item;
     cJSON_ArrayForEach(item, o) {
         const cJSON *def = cJSON_GetObjectItemCaseSensitive(defaults, item->string);
-        if (!def || (cJSON_IsBool(def) ? !cJSON_IsBool(item) : !cJSON_IsNumber(item) || !isfinite(item->valuedouble)))
+        if (cJSON_IsString(def)) {
+            if (!cJSON_IsString(item) || (strcmp(item->valuestring, "Backup") && strcmp(item->valuestring, "Standby")))
+                valid = false;
+        } else if (!def || (cJSON_IsBool(def) ? !cJSON_IsBool(item) : !cJSON_IsNumber(item) || !isfinite(item->valuedouble)))
             valid = false;
         for (const cJSON *other = item->next; other; other = other->next)
             if (!strcmp(item->string, other->string))
@@ -257,18 +267,20 @@ static void suppress(cell_t *cells, const sc_resume_state_t *memory, const struc
 }
 cJSON *sc_automation_plan_stateful(const cJSON *rules, const cJSON *dispatches, const cJSON *imports, const cJSON *exports,
                           const cJSON *manual, time_t now, double soc, sc_resume_state_t *memory) {
-    return sc_automation_plan_with_one_off(rules, dispatches, imports, exports, manual, NULL, now, soc, memory);
+    return sc_automation_plan_with_one_off(rules, dispatches, imports, exports, manual, NULL, now, soc, memory, true);
 }
 static cell_t *build_cells(const cJSON *rules, const cJSON *dispatches, const cJSON *imports,
                            const cJSON *exports, const cJSON *manual, const cJSON *one_off,
-                           time_t now, time_t active_at, double soc, sc_resume_state_t *memory, bool rolling) {
+                           time_t now, time_t active_at, double soc, sc_resume_state_t *memory, bool rolling,
+                           bool cutoff_backup) {
     cell_t *cells = calloc(1440, sizeof(*cells));
     if (!cells)
         return NULL;
     struct tm today;
     localtime_r(&now, &today);
     int current = today.tm_hour * 60 + today.tm_min;
-    if (memory && (now >= memory->until || !flag(rules, "auto_resume"))) *memory = (sc_resume_state_t){0};
+    bool auto_resume = flag(rules, "auto_resume") && !cutoff_backup;
+    if (memory && (now >= memory->until || !auto_resume)) *memory = (sc_resume_state_t){0};
     if (flag(rules, "charge_price_enabled"))
         priced_periods(cells, imports, now, number(rules, "charge_price_p", 7), false, 1,
                        (flag(rules, "charge_soc_enabled") ? number(rules, "target_soc", 80) : 100), rolling);
@@ -330,7 +342,7 @@ static cell_t *build_cells(const cJSON *rules, const cJSON *dispatches, const cJ
     free(discharge);
     // Completion remains suppressed when SOC falls, until the original source ends.
     // A Smart Dispatch is never fulfilled by Auto-Resume.
-    if (memory && flag(rules, "auto_resume") && isfinite(soc) && cells[current].mode == 1 &&
+    if (memory && auto_resume && isfinite(soc) && cells[current].mode == 1 &&
         (cells[current].source == 1 || cells[current].source == 2) && soc >= cells[current].soc) {
         cell_t active = cells[current];
         int end = current + 1;
@@ -350,7 +362,7 @@ static cell_t *build_cells(const cJSON *rules, const cJSON *dispatches, const cJ
     return cells;
 }
 
-static cJSON *make_groups(const cell_t *cells, const cJSON *rules) {
+static cJSON *make_groups(const cell_t *cells, const cJSON *rules, bool cutoff_backup) {
     cJSON *all = cJSON_CreateArray();
     if (!all) return NULL;
     for (int from = 0; from < 1440;) {
@@ -376,6 +388,8 @@ static cJSON *make_groups(const cell_t *cells, const cJSON *rules) {
                            cJSON_AddNumberToObject(extra, "minSocOnGrid", number(rules, "min_soc", 11)) &&
                            cJSON_AddNumberToObject(extra, "fdPwr", number(rules, "power_w", 5000)) &&
                            cJSON_AddNumberToObject(extra, "fdSoc", cell.soc);
+                if (complete && cell.mode == 1 && cutoff_backup)
+                    complete = cJSON_AddStringToObject(extra, "secondWorkMode", "Backup") != NULL;
             }
             if (!complete || !cJSON_AddNumberToObject(g, "priority", cell.priority) || !cJSON_AddItemToArray(all, g)) {
                 cJSON_Delete(g);
@@ -473,12 +487,13 @@ static bool select_rolling(cJSON *out, cJSON *groups, cJSON *today_rows, const c
 
 cJSON *sc_automation_plan_with_one_off(const cJSON *rules, const cJSON *dispatches, const cJSON *imports,
                           const cJSON *exports, const cJSON *manual, const cJSON *one_off, time_t now, double soc,
-                          sc_resume_state_t *memory) {
+                          sc_resume_state_t *memory, bool backup_supported) {
     if (!sc_rules_valid(rules) || !sc_dispatch_valid(dispatches)) return NULL;
     bool rolling = flag(rules, "rolling_schedule");
-    cell_t *cells = build_cells(rules, dispatches, imports, exports, manual, one_off, now, now, soc, memory, rolling);
+    bool cutoff_backup = backup_supported && sc_rules_use_cutoff_backup(rules);
+    cell_t *cells = build_cells(rules, dispatches, imports, exports, manual, one_off, now, now, soc, memory, rolling, cutoff_backup);
     if (!cells) return NULL;
-    cJSON *all = make_groups(cells, rules);
+    cJSON *all = make_groups(cells, rules, cutoff_backup);
     free(cells);
     cJSON *out = cJSON_CreateObject(), *groups = cJSON_CreateArray(), *tomorrow_rows = NULL;
     if (!out || !all || !groups) goto allocation_failed;
@@ -488,9 +503,9 @@ cJSON *sc_automation_plan_with_one_off(const cJSON *rules, const cJSON *dispatch
     if (rolling) {
         sc_resume_state_t preview = memory ? *memory : (sc_resume_state_t){0};
         cells = build_cells(rules, dispatches, imports, exports, manual, one_off, end_of_group(&today, 1440),
-                            now, NAN, &preview, true);
+                            now, NAN, &preview, true, cutoff_backup);
         if (!cells) goto allocation_failed;
-        tomorrow_rows = make_groups(cells, rules);
+        tomorrow_rows = make_groups(cells, rules, cutoff_backup);
         free(cells);
         if (!tomorrow_rows || !select_rolling(out, groups, all, tomorrow_rows, &today, now) ||
             !cJSON_AddItemToObject(out, "day_plan", all)) goto allocation_failed;
@@ -560,6 +575,12 @@ static bool plan_matches_group(const cJSON *wanted, const cJSON *actual, int sta
         int value = param(wanted, params[i]);
         if (value != param(actual, params[i]) && (value != -1 || strcmp(mode->valuestring, "SelfUse")))
             return false;
+    }
+    const char *after_cutoff = sc_schedule_after_cutoff_mode(wanted);
+    if (!strcmp(mode->valuestring, "ForceCharge")) {
+        const char *actual_mode = sc_schedule_after_cutoff_mode(actual);
+        // With isDefault:false, omitting secondWorkMode turns the second mode off.
+        if (strcmp(after_cutoff ? after_cutoff : "Standby", actual_mode ? actual_mode : "Standby")) return false;
     }
     return true;
 }

@@ -6,5 +6,5 @@ cJSON *sc_schedule_manual_test(const sc_config_t *config,int start_minute,const 
 cJSON *sc_schedule_recover(const sc_config_t *config);
 bool sc_schedule_recovery_pending(void);
 
-cJSON *sc_schedule_read(const sc_config_t *config,int *http);
+cJSON *sc_schedule_read(const sc_config_t *config,int *http,bool *charge_cutoff_backup);
 bool sc_schedule_program(const sc_config_t *config,const cJSON *groups,int *http);

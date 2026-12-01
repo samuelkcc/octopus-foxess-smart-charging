@@ -65,6 +65,8 @@ The plan shows queued and confirmed periods.
 The stored schedule below the plan comes from FoxESS.
 Confirmation applies to schedule programming. Telemetry shows battery power.
 
-The existing power and Auto-Resume settings apply.
-After-cut-off Backup remains subject to FoxESS device and API verification.
+The existing power setting applies.
+In **Automations**, use **After charging cut-off** to select Backup or Standby.
+When FoxESS reports Backup support, Backup keeps the charge period active until its scheduled end.
+When the worker uses Standby, the Auto-Resume setting applies.
 The ESP32 needs network access to refill the queue.

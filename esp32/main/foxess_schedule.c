@@ -295,10 +295,13 @@ cJSON *sc_schedule_recover(const sc_config_t *settings) {
     cJSON_Delete(journal);return result;
 }
 
-cJSON *sc_schedule_read(const sc_config_t *config,int *http){
+cJSON *sc_schedule_read(const sc_config_t *config,int *http,bool *charge_cutoff_backup){
  cJSON *response=request_schedule(config,NULL,http);const cJSON *error=cJSON_GetObjectItemCaseSensitive(response,"errno");
- const cJSON *groups=cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(response,"result"),"groups");
- cJSON *out=*http==200&&cJSON_IsNumber(error)&&error->valueint==0&&cJSON_IsArray(groups)?cJSON_Duplicate(groups,true):NULL;cJSON_Delete(response);return out;
+ const cJSON *result=cJSON_GetObjectItemCaseSensitive(response,"result");
+ const cJSON *groups=cJSON_GetObjectItemCaseSensitive(result,"groups");
+ cJSON *out=*http==200&&cJSON_IsNumber(error)&&error->valueint==0&&cJSON_IsArray(groups)?cJSON_Duplicate(groups,true):NULL;
+ if(charge_cutoff_backup)*charge_cutoff_backup=out&&sc_schedule_reports_charge_cutoff_backup(result);
+ cJSON_Delete(response);return out;
 }
 bool sc_schedule_program(const sc_config_t *config,const cJSON *groups,int *http){
  if(!cJSON_IsArray(groups)||cJSON_GetArraySize(groups)>5||sc_runtime_paused())return false;

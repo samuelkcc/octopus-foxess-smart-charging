@@ -1,3 +1,12 @@
+# 2.7.1 ESP32 charge cut-off review
+
+The ESP32 offers Backup and Standby after the force-charge target SOC.
+The default is Backup. If FoxESS does not report support, the worker uses Standby and shows its status.
+Native mocks verify that missing and Standby values cannot confirm requested Backup.
+Native mocks also verify that an ordinary Force Charge period stays in place at its target SOC.
+Tests cover the default on upgrade and preservation of the saved choice when an older client saves rules.
+Physical device support and measured battery behaviour remain unverified.
+
 # 2.7.0 ESP32 rolling schedule review
 
 The ESP32 can explicitly schedule Self-Use and preload up to five periods.

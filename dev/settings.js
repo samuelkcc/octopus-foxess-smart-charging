@@ -94,13 +94,15 @@ window.installSettingsSections=({page,generalContent,accountCards=[]})=>{
     window.addEventListener('pagehide',()=>{$('esp-lan-new-code').value='';$('esp-lan-confirm-code').value='';});
     const clock=value=>String(Math.floor(value/60)).padStart(2,'0')+':'+String(value%60).padStart(2,'0');
     D.fillRules=rules=>{
-      document.querySelectorAll('[data-rule]').forEach(input=>{if(input.type==='checkbox')input.checked=rules[input.dataset.rule]===true;else input.value=rules[input.dataset.rule];});
+      document.querySelectorAll('[data-rule]').forEach(input=>{if(input.type==='checkbox')input.checked=rules[input.dataset.rule]===true;else input.value=rules[input.dataset.rule]??(input.dataset.rule==='charge_cutoff_mode'?'Backup':'');});
       document.querySelectorAll('[data-rule-time]').forEach(input=>input.value=clock(rules[input.dataset.ruleTime]));
       document.querySelectorAll('[data-days]').forEach(input=>input.checked=!!(rules[input.dataset.days]&(1<<Number(input.value))));
     };
     const collect=()=>{
       const rules=structuredClone(D.state().rules);
-      document.querySelectorAll('[data-rule]').forEach(input=>rules[input.dataset.rule]=input.type==='checkbox'?input.checked:Number(input.value));
+      document.querySelectorAll('[data-rule]').forEach(input=>{
+        rules[input.dataset.rule]=input.type==='checkbox'?input.checked:input.tagName==='SELECT'?input.value:Number(input.value);
+      });
       document.querySelectorAll('[data-rule-time]').forEach(input=>{const [h,m]=input.value.split(':').map(Number);rules[input.dataset.ruleTime]=h*60+m;});
       for(const key of ['charge_days','discharge_days']){rules[key]=0;document.querySelectorAll('[data-days="'+key+'"]').forEach(input=>{if(input.checked)rules[key]|=1<<Number(input.value);});}
       return rules;
@@ -119,7 +121,8 @@ window.installSettingsSections=({page,generalContent,accountCards=[]})=>{
         'Charge at import price: '+(rules.charge_price_enabled?'At or below '+rules.charge_price_p+' p/kWh':'Off'),
         'Weekly charge: '+(rules.weekly_charge?schedule('charge'):'Off'),
         'Ordinary charge target: '+(rules.charge_soc_enabled?rules.target_soc+'%':'100%'),
-        'Auto-Resume Self-Use: '+(rules.auto_resume?'On':'Off'),
+        'After charging cut-off: '+rules.charge_cutoff_mode,
+        'Auto-Resume Self-Use: '+(rules.auto_resume?'On when using Standby':'Off'),
         'Pause discharging during Smart Dispatch: '+(rules.pause_discharge_dispatch?'On':'Off'),
         'Discharging overrides ordinary charging: '+(rules.discharge_overrides_charge?'On':'Off'),
         'Discharge at export price: '+(rules.discharge_price_enabled?'At or above '+rules.discharge_price_p+' p/kWh':'Off'),

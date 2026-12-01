@@ -131,6 +131,10 @@ window.installSharedConnections = ({grid,account,service,worker,extras=[]}) => {
     const number=value=>Number.isFinite(value)?value.toFixed(2):'—';
     const time=value=>value?new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}).format(new Date(value*1000)):'Not received';
     const clock=(h,m)=>String(h).padStart(2,'0')+':'+String(m).padStart(2,'0');
+    const afterChargeCutoff=(group,planned=false)=>{
+      const mode=group.extraParam?.secondWorkMode||group.secondWorkMode||(planned?'Standby':'');
+      return group.workMode==='ForceCharge'&&mode?' · After cut-off: '+mode:'';
+    };
     const periodKeys=new Map();
     function dayPlan(state){
       const panel=$('esp-day-plan-panel');
@@ -153,7 +157,7 @@ window.installSharedConnections = ({grid,account,service,worker,extras=[]}) => {
         const mode={ForceCharge:'Force Charge',ForceDischarge:'Force Discharge',SelfUse:'Self-Use'}[row.workMode];
         const end=row.endHour===23&&row.endMinute===59?'24:00':clock(row.endHour,row.endMinute);
         label.append(make('strong','',mode+(row.priority===4?' · includes Smart Dispatch':'')),
-          make('small','',clock(row.startHour,row.startMinute)+'–'+end));
+          make('small','',clock(row.startHour,row.startMinute)+'–'+end+afterChargeCutoff(row,true)));
         const status={confirmed:'REST confirmed',pending:'Awaiting readback',queued:'Queued',elapsed:'Elapsed'};
         div.append(label,make('span','overview-schedule-tag',status[row.status]||'Pending'));
         parent.append(div);
@@ -174,7 +178,7 @@ window.installSharedConnections = ({grid,account,service,worker,extras=[]}) => {
         const from=dispatch?Date.parse(row.startDt)/1000:0,to=dispatch?Date.parse(row.endDt)/1000:0;if(dispatch&&to<=Date.now()/1000)continue;
         const div=document.createElement('div');div.className='overview-schedule-row';const text=document.createElement('span'),title=document.createElement('strong'),detail=document.createElement('small'),tag=document.createElement('span');tag.className='overview-schedule-tag';
         title.textContent=dispatch?'Smart Dispatch':({ForceCharge:'Force Charge',ForceDischarge:'Force Discharge',SelfUse:'Self-Use'}[row.workMode]||row.workMode);
-        detail.textContent=dispatch?time(from)+' – '+time(to):clock(row.startHour,row.startMinute)+'–'+clock(row.endHour,row.endMinute);
+        detail.textContent=dispatch?time(from)+' – '+time(to):clock(row.startHour,row.startMinute)+'–'+clock(row.endHour,row.endMinute)+afterChargeCutoff(row);
         const minute=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',hour:'2-digit',hourCycle:'h23'}).format(new Date()))*60+Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',minute:'2-digit'}).format(new Date()));
         const now=Date.now()/1000,start=row.startHour*60+row.startMinute,end=row.endHour*60+row.endMinute;const active=dispatch?from<=now&&now<to:(start<=end?minute>=start&&minute<=end:minute>=start||minute<=end);
         if(active)div.classList.add('active');tag.textContent=dispatch?(D.state()?.confirmed?'CONFIRMED':'WAITING'):(active?'NOW':'SET');

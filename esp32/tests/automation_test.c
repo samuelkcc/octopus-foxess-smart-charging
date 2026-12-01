@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "automation_policy.h"
+#include "schedule_policy.h"
 static void boolean(cJSON *o,const char *key,bool value){cJSON_SetBoolValue(cJSON_GetObjectItemCaseSensitive(o,key),value);}
 static void number(cJSON *o,const char *key,int value){cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(o,key),value);}
 static const cJSON *groups(const cJSON *plan){return cJSON_GetObjectItemCaseSensitive(plan,"groups");}
@@ -13,6 +14,57 @@ static int target(const cJSON *g){return cJSON_GetObjectItem(cJSON_GetObjectItem
 static long allocation_index,fail_at;
 static void *fault_malloc(size_t size){if(++allocation_index==fail_at)return NULL;return malloc(size);}
 static void fault_free(void *value){free(value);}
+static void charge_cutoff_backup_test(void) {
+    cJSON *rules = sc_rules_default(), *empty = cJSON_CreateArray();
+    assert(sc_rules_use_cutoff_backup(rules));
+    cJSON *cutoff_mode = cJSON_GetObjectItem(rules, "charge_cutoff_mode");
+    cJSON_SetValuestring(cutoff_mode, "SelfUse");
+    assert(!sc_rules_valid(rules));
+    cJSON_SetValuestring(cutoff_mode, "Backup");
+    boolean(rules, "weekly_charge", true);
+    boolean(rules, "charge_soc_enabled", true);
+    boolean(rules, "auto_resume", true);
+    boolean(rules, "rolling_schedule", true);
+    sc_resume_state_t memory = {0};
+    time_t now = sc_timestamp("2026-12-01T02:15:00Z");
+    cJSON *plan = sc_automation_plan_stateful(rules, empty, empty, empty, NULL, now, 80, &memory);
+    const cJSON *charge = at(plan, 135);
+    assert(charge && !strcmp(sc_schedule_after_cutoff_mode(charge), "Backup") && !memory.source);
+    assert(!sc_schedule_after_cutoff_mode(at(plan, 330)));
+    assert(sc_plan_matches(groups(plan), groups(plan)));
+
+    cJSON *readback = cJSON_Duplicate(groups(plan), true);
+    cJSON *row = cJSON_GetArrayItem(readback, 0);
+    cJSON *params = cJSON_GetObjectItemCaseSensitive(row, "extraParam");
+    cJSON_SetValuestring(cJSON_GetObjectItemCaseSensitive(params, "secondWorkMode"), "Standby");
+    assert(!sc_plan_matches(groups(plan), readback));
+    cJSON_DeleteItemFromObjectCaseSensitive(params, "secondWorkMode");
+    assert(!sc_plan_matches(groups(plan), readback));
+    cJSON_AddStringToObject(row, "secondWorkMode", "Backup");
+    assert(sc_plan_matches(groups(plan), readback));
+    cJSON_Delete(readback);
+
+    cJSON_SetValuestring(cutoff_mode, "Standby");
+    assert(sc_rules_valid(rules) && !sc_rules_use_cutoff_backup(rules));
+    cJSON *standby = sc_automation_plan(rules, empty, empty, empty, NULL, now, 40);
+    assert(!sc_schedule_after_cutoff_mode(at(standby, 135)));
+    assert(sc_plan_matches(groups(standby), groups(standby)) && !sc_plan_matches(groups(standby), groups(plan)));
+    cJSON_Delete(standby);
+    cJSON_Delete(plan);
+
+    cJSON *result = cJSON_Parse("{\"properties\":{\"secondworkmode\":{\"enumList\":[\"SelfUse\",\"Backup\"]}}}");
+    assert(sc_schedule_reports_charge_cutoff_backup(result));
+    cJSON_Delete(result);
+    result = cJSON_Parse("{\"properties\":{\"workMode\":{\"enumList\":[\"Backup\"]}}}");
+    assert(!sc_schedule_reports_charge_cutoff_backup(result));
+    cJSON_Delete(result);
+    result = cJSON_Parse("{\"groups\":[{\"workMode\":\"ForceCharge\",\"extraParam\":{\"secondWorkMode\":\"Backup\"}}]}");
+    assert(sc_schedule_reports_charge_cutoff_backup(result));
+    cJSON_Delete(result);
+    cJSON_Delete(empty);
+    cJSON_Delete(rules);
+    puts("Charge cut-off Backup: ordinary window retained, exact readback and device capabilities passed.");
+}
 static void rolling_plan_test(void) {
     cJSON *rules = sc_rules_default(), *empty = cJSON_CreateArray();
     boolean(rules, "rolling_schedule", true);
@@ -68,7 +120,7 @@ static void rolling_plan_test(void) {
     cJSON_AddNumberToObject(slot, "end", now + 2700);
     cJSON_AddItemToArray(one_off, slot);
     sc_resume_state_t memory = {0};
-    plan = sc_automation_plan_with_one_off(rules, empty, empty, empty, NULL, one_off, now, NAN, &memory);
+    plan = sc_automation_plan_with_one_off(rules, empty, empty, empty, NULL, one_off, now, NAN, &memory, true);
     assert(cJSON_IsTrue(cJSON_GetObjectItem(plan, "midnight_preloaded")));
     assert(target(at(plan, 0)) == 100 && target(at(plan, 1439)) == 100);
     cJSON_Delete(plan);
@@ -90,6 +142,7 @@ static void rolling_plan_test(void) {
 }
 int main(void){
  setenv("TZ","GMT0BST,M3.5.0/1,M10.5.0",1);tzset();
+ charge_cutoff_backup_test();
  rolling_plan_test();
  assert(sc_timestamp("2026-11-05T12:00:00Z")==sc_timestamp("2026-11-05T13:00:00+01:00"));
  assert(sc_timestamp("2026-11-06 03:30:00+00:00")==sc_timestamp("2026-11-06T03:30:00Z"));
@@ -97,6 +150,7 @@ int main(void){
  assert(!sc_timestamp("2026-11-06 03:30:00"));
  assert(!sc_timestamp("2026-02-31T12:00:00Z"));assert(!sc_timestamp("2026-11-05T25:00:00Z"));
  cJSON *rules=sc_rules_default(),*empty=cJSON_CreateArray();assert(sc_rules_valid(rules));
+ cJSON_SetValuestring(cJSON_GetObjectItem(rules,"charge_cutoff_mode"),"Standby");
  cJSON *bad=cJSON_Duplicate(rules,true);cJSON_AddStringToObject(bad,"octopus_key","forbidden");assert(!sc_rules_valid(bad));cJSON_Delete(bad);
  cJSON *dispatch=cJSON_Parse("[{\"startDt\":\"2026-11-05T12:12:00Z\",\"endDt\":\"2026-11-05T13:02:00Z\"}]");
  assert(sc_dispatch_valid(dispatch));assert(!sc_dispatch_valid(NULL));
@@ -124,7 +178,7 @@ int main(void){
  plan=sc_automation_plan(rules,dispatch,empty,empty,NULL,now,NAN);assert(cJSON_IsTrue(cJSON_GetObjectItem(plan,"dispatch_capacity_exceeded")));assert(cJSON_GetArraySize(groups(plan))==5);cJSON_Delete(plan);
  now=sc_timestamp("2026-10-24T12:00:00Z");plan=sc_automation_plan(rules,empty,empty,empty,NULL,now,NAN);assert(!cJSON_HasObjectItem(plan,"clock_transition_unsupported"));cJSON_Delete(plan);
  // Multi-cycle completion memory must survive falling SOC, missing telemetry and midnight.
- cJSON *latched=sc_rules_default();boolean(latched,"weekly_charge",true);boolean(latched,"auto_resume",true);boolean(latched,"charge_soc_enabled",true);
+ cJSON *latched=sc_rules_default();cJSON_SetValuestring(cJSON_GetObjectItem(latched,"charge_cutoff_mode"),"Standby");boolean(latched,"weekly_charge",true);boolean(latched,"auto_resume",true);boolean(latched,"charge_soc_enabled",true);
  sc_resume_state_t memory={0};time_t late=sc_timestamp("2026-11-05T23:45:00Z");
  plan=sc_automation_plan_stateful(latched,empty,empty,empty,NULL,late,80,&memory);assert(!at(plan,1425));assert(memory.until==sc_timestamp("2026-11-06T05:30:00Z"));cJSON_Delete(plan);
  plan=sc_automation_plan_stateful(latched,empty,empty,empty,NULL,now=sc_timestamp("2026-11-06T02:00:00Z"),79,&memory);assert(!at(plan,120)&&at(plan,1410));cJSON_Delete(plan);

@@ -1,3 +1,14 @@
+# 2.7.1 — Backup or Standby after charging cut-off
+
+In ESP32 **Automations → After charging cut-off**, select **Backup** or **Standby**.
+Backup is the default. It keeps the planned period active until its scheduled end.
+Auto-Resume Self-Use applies when the worker uses Standby.
+If FoxESS does not report Backup support, the ESP32 uses Standby and shows this status.
+The dashboard shows the cut-off mode that FoxESS returns.
+
+Native mocks verify settings migration, both choices and official REST readback.
+Physical OTA installation and battery behaviour remain unverified.
+
 # 2.7.0 — ESP32 rolling schedule
 
 Enable **Rolling 24-hour schedule** in **Automations** for explicit Self-Use periods.

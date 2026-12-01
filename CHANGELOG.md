@@ -1,3 +1,11 @@
+# 2.7.1 — 1 December 2026
+
+Add Backup and Standby choices after Force Charge reaches its target SOC.
+Default to Backup and keep the charge period until its scheduled end when the device supports Backup.
+If FoxESS does not report Backup support, use Standby and show this status.
+Native mocks cover settings migration, device support, backup readback, and switching to Standby.
+Physical inverter behaviour and model support remain unverified.
+
 # 2.7.0 — 1 December 2026
 
 Add an opt-in rolling 24-hour schedule on ESP32.
