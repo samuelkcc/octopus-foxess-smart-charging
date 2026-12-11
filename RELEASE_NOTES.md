@@ -1,3 +1,19 @@
+# 2.8.1 — FoxESS call budget on Pi
+
+The Pi now keeps FoxESS commands at least two seconds apart, and queries one second apart.
+Power readings follow your saved FoxESS refresh interval instead of one call each minute.
+Set that interval in **Settings** under **FoxESS**. Use 600 seconds or more.
+FoxESS gives 1,440 calls per day for each inverter. Standby telemetry used them all.
+When FoxESS returns error 40404, the Pi pauses all FoxESS requests and stops retries.
+The pause grows with repeat limits, and a service restart keeps it active.
+Commands also wait when the Pi reaches its own 1,440 call count for the day.
+Telemetry, Live WS, and history keep running while commands wait.
+The scheduler reuses stored FoxESS periods that already apply the same settings.
+Overview shows FoxESS calls used today, and the FoxESS badge shows an active pause.
+
+Tests use a mock FoxESS host. Physical inverter behaviour remains unverified.
+[Report problems on GitHub](https://github.com/samuelkcc/octopus-foxess-smart-charging/issues).
+
 # 2.8.0 — Rolling schedules on Pi, Windows and Web
 
 Enable **Rolling 24-hour schedule** in **Automations** to schedule Self-Use explicitly.

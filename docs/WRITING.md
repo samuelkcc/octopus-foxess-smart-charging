@@ -43,6 +43,8 @@ The official dictionary defines approved words, meanings, and parts of speech.
 | telemetry | Measurements of power, charge level, and device state. |
 | history interval | A 15-minute group of observed measurements. |
 | DEV | The development version used for review on the Pi. |
+| daily call allowance | The 1,440 FoxESS calls that one inverter gives for one day. |
+| rate-limit pause | The wait after FoxESS error 40404. Requests do not run during it. |
 
 The terms in this table identify software and energy-system items.
 This table is a project terminology record, not a replacement for the STE dictionary.

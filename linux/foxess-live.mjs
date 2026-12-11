@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto';
 import WebSocket from 'ws';
 
 import { generateFoxWebSignature } from './foxess-web-signature.mjs';
+import { FOX_RATE_LIMIT_ERRNO } from './foxess-rate-limit.mjs';
 
 export const FOX_LIVE_MODE = 'live-ws';
 export const FOX_REST_MODE = 'rest';
@@ -29,8 +30,10 @@ const LIVE_STALE_MS = 30_000;
 const LIVE_HEARTBEAT_INTERVAL_MS = 20_000;
 const CONNECT_TIMEOUT_MS = 25_000;
 const WEB_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
-const REST_CACHE_MS = 60_000;
 const RECONCILE_INTERVAL_MS = 30_000;
+// REST telemetry follows the configured FoxESS refresh interval. One call per
+// minute would consume the whole 1,440 call daily allowance for one inverter.
+export const REST_CACHE_MIN_MS = 600_000;
 const TELEMETRY_VARIABLES = [
   'SoC',
   'pvPower',
@@ -45,6 +48,14 @@ const TELEMETRY_VARIABLES = [
 
 function normalizeMode(credentials = {}) {
   return credentials.foxLiveMode === FOX_REST_MODE ? FOX_REST_MODE : FOX_LIVE_MODE;
+}
+
+export function restCacheTtlMs(state = {}) {
+  return Math.max(REST_CACHE_MIN_MS, (Number(state.automations?.refreshIntervals?.foxess) || 600) * 1000);
+}
+
+function isRateLimitError(error) {
+  return error?.rateLimited === true || Number(error?.statusCode) === 429 || Number(error?.errno) === FOX_RATE_LIMIT_ERRNO;
 }
 
 export function normalizeLivePolicy(state = {}, credentials = state.credentials || {}) {
@@ -157,7 +168,8 @@ export class FoxessLiveTelemetry {
     webBaseUrl = process.env.FOXESS_WEB_BASE_URL || DEFAULT_WEB_BASE_URL,
     logger = console,
     now = () => Date.now(),
-    liveHeartbeatIntervalMs = LIVE_HEARTBEAT_INTERVAL_MS
+    liveHeartbeatIntervalMs = LIVE_HEARTBEAT_INTERVAL_MS,
+    rateLimitState = null
   }) {
     this.loadState = loadState;
     this.foxOpenApiJson = foxOpenApiJson;
@@ -178,6 +190,8 @@ export class FoxessLiveTelemetry {
     this.latestValues = {};
     this.latestAt = 0;
     this.restCache = null;
+    this.rateLimitState = rateLimitState;
+    this.rateLimitedUntil = 0;
     this.status = {
       mode: FOX_LIVE_MODE,
       source: 'rest-fallback',
@@ -251,8 +265,15 @@ export class FoxessLiveTelemetry {
     };
   }
 
+  getRateLimit() {
+    const shared = this.rateLimitState?.() || null;
+    if (shared) return shared;
+    const retryAfterMs = Math.max(0, this.rateLimitedUntil - this.now());
+    return retryAfterMs ? { retryAfterMs, cooldownUntil: new Date(this.rateLimitedUntil).toISOString() } : null;
+  }
+
   getPublicStatus() {
-    return { ...this.status };
+    return { ...this.status, rateLimit: this.getRateLimit() };
   }
 
   async makePortalHeaders(path, token = '') {
@@ -534,7 +555,7 @@ export class FoxessLiveTelemetry {
     const effectiveMode = policy === FOX_LIVE_POLICY_REST ? FOX_REST_MODE : mode;
     const officialRest = policy === FOX_LIVE_POLICY_REST
       || (policy === FOX_LIVE_POLICY_ON_DEMAND && !isLiveDemandActive(state, this.now()));
-    const cacheFresh = this.restCache && (this.now() - this.restCache.updatedAt) < REST_CACHE_MS;
+    const cacheFresh = this.restCache && (this.now() - this.restCache.updatedAt) < restCacheTtlMs(state);
     if (cacheFresh && !forceRest) {
       return {
         ...this.getPublicStatus(),
@@ -545,15 +566,41 @@ export class FoxessLiveTelemetry {
       };
     }
 
-    const data = await this.foxOpenApiJson(
-      state,
-      '/op/v0/device/real/query',
-      { sn: credentials.foxSN, variables: TELEMETRY_VARIABLES }
-    );
+    // A rate-limit cooldown serves the last sample instead of spending more allowance.
+    const cachedSample = () => ({
+      ...this.getPublicStatus(),
+      source: officialRest ? 'rest' : 'rest-fallback',
+      values: { ...this.restCache.values },
+      updatedAt: new Date(this.restCache.updatedAt).toISOString(),
+      cached: true
+    });
+    if ((Number(this.getRateLimit()?.retryAfterMs) || 0) > 0 && this.restCache) {
+      this.setFallback(effectiveMode, 'foxess-rate-limit', null, { officialRest, state: 'rate-limited' });
+      return cachedSample();
+    }
+
+    let data;
+    try {
+      data = await this.foxOpenApiJson(
+        state,
+        '/op/v0/device/real/query',
+        { sn: credentials.foxSN, variables: TELEMETRY_VARIABLES }
+      );
+    } catch (error) {
+      if (isRateLimitError(error)) {
+        this.rateLimitedUntil = this.now() + Math.max(60_000, Number(error.retryAfterMs) || 60_000);
+        this.setFallback(effectiveMode, 'foxess-rate-limit', error, { officialRest, state: 'rate-limited' });
+        if (this.restCache) return cachedSample();
+      }
+      throw error;
+    }
+
     const values = mapOfficialTelemetry(data.result);
+    // The server reports when it last called FoxESS. A reused sample is not a new call.
     const updatedAt = Number(data._fetchedAt) || this.now();
-    this.restCache = { values, updatedAt };
-    this.latestValues = { ...values, ...this.latestValues };
+    const freshSample = !this.restCache || updatedAt > this.restCache.updatedAt;
+    if (freshSample) this.restCache = { values, updatedAt };
+    this.latestValues = { ...this.restCache.values, ...this.latestValues };
     this.setFallback(
       effectiveMode,
       policy === FOX_LIVE_POLICY_REST
@@ -570,9 +617,9 @@ export class FoxessLiveTelemetry {
     return {
       ...this.getPublicStatus(),
       source: officialRest ? 'rest' : 'rest-fallback',
-      values,
-      updatedAt: new Date(updatedAt).toISOString(),
-      cached: false
+      values: { ...this.restCache.values },
+      updatedAt: new Date(this.restCache.updatedAt).toISOString(),
+      cached: !freshSample
     };
   }
 

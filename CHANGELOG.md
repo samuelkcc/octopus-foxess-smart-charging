@@ -1,3 +1,22 @@
+# 2.8.1 — 11 December 2026
+
+Stop the Pi edition from using the whole FoxESS daily call allowance.
+REST telemetry now follows the saved FoxESS refresh interval, with a 600 second floor.
+One inverter adds 1,440 calls per day to the allowance, shared across all FoxESS APIs.
+One call per minute in standby used that whole allowance.
+The Pi now keeps FoxESS commands at least two seconds apart, and queries one second apart.
+Error 40404 now starts a pause that grows to a maximum of 15 minutes.
+The pause and the daily call count survive a service restart.
+The Pi blocks commands when its own count reaches the daily allowance.
+Telemetry and Live WS keep monitoring while commands wait.
+A rate limit stops schedule command retries at once, instead of three attempts in seconds.
+Command retries now wait 30 s and 60 s, not 2 s and 4 s.
+A plan that the stored FoxESS periods already apply needs no command and no extra read.
+Overview shows FoxESS calls used today and shows an active pause on the FoxESS badge.
+Mock tests cover call spacing, the 40404 pause, restart retention, schedule reuse, and retry waits.
+The FoxESS access-count endpoint is not used. The Pi counts its own outbound calls.
+Measured inverter behaviour and a full 24 hour allowance day remain unverified.
+
 # 2.8.0 — 1 December 2026
 
 Add rolling 24-hour scheduling on Pi, Windows Portable and Web.

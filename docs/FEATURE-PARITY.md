@@ -1,3 +1,17 @@
+# 2.8.1 FoxESS call budget review
+
+Pi and Windows Portable share one FoxESS call budget in the local service.
+The service keeps commands two seconds apart and queries one second apart, as FoxESS documents.
+Telemetry follows the saved FoxESS refresh interval, with a 600 second floor.
+Error 40404 starts a pause that grows to 15 minutes, then blocks further FoxESS requests.
+Pause state and the daily call count return after a service restart.
+Commands block at the daily allowance. Telemetry and Live WS continue to monitor.
+The Web edition shares the retry guard: one rate limit ends command retries, and retries wait 30 s and 60 s.
+The scheduler reuses stored periods that already give the same mode, SOC, power, and cut-off.
+
+Mocks cover the 2 s and 1 s floors, the 40404 pause, restart retention, allowance blocking, reuse, and retry waits.
+Physical inverter behaviour, one full allowance day, and measured charge windows remain unverified.
+
 # 2.8.0 computer and web schedule review
 
 Pi, Windows Portable and Web share the rolling plan and cutoff settings.

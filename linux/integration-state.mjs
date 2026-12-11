@@ -49,7 +49,7 @@ export class IntegrationState {
     const text = String(value || '');
     const http = text.match(/HTTP\s+(\d{3})/i);
     if (http) return `Request failed (HTTP ${http[1]}).`;
-    if (/rate.?limit|too many requests|KT-CT-1199/i.test(text)) return 'API rate limit reached.';
+    if (/rate.?limit|too many requests|allowance|quota|KT-CT-1199/i.test(text)) return 'API rate limit reached.';
     if (/timed? ?out|timeout|abort/i.test(text)) return 'Request timed out.';
     if (/auth|credential|token|API key/i.test(text)) return 'Authentication failed.';
     if (/schedule|confirm|readback/i.test(text)) return 'Schedule confirmation failed.';

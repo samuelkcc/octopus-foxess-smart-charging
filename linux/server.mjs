@@ -14,6 +14,16 @@ import { AutomationPause } from './automation-pause.mjs';
 import { IntegrationState } from './integration-state.mjs';
 import { ServiceControl } from './service-control.mjs';
 import { RequestBudget, retryDelay } from './request-budget.mjs';
+import {
+  FoxessRateGuard,
+  FOX_QUERY_MIN_INTERVAL_MS,
+  FOX_WRITE_MIN_INTERVAL_MS,
+  foxDailyAllowanceError,
+  foxRateLimitError,
+  isFoxRateLimit,
+  isFoxRateLimitPacket,
+  parseFoxBody
+} from './foxess-rate-limit.mjs';
 import { TariffCache } from './tariff-cache.mjs';
 import { TariffSnapshotCache } from './tariff-snapshot-cache.mjs';
 import { OneOffCharges } from './one-off-charge.mjs';
@@ -94,7 +104,23 @@ const octopusBudget = new RequestBudget({
     await rename(temporary, octopusBudgetFile);
   }
 });
-const foxReadCache = new RequestBudget({ interval: 0 });
+const foxReadCache = new RequestBudget({ interval: FOX_QUERY_MIN_INTERVAL_MS + 100 });
+const foxWriteBudget = new RequestBudget({ interval: FOX_WRITE_MIN_INTERVAL_MS + 200 });
+// FoxESS counts the daily allowance and the per-interface frequency limit on the server.
+// The Pi owns both guards so every dashboard and the worker share one budget.
+const foxRateFile = path.join(stateRoot, 'foxess-rate-limit.json');
+let savedFoxRateState = null;
+try {
+  savedFoxRateState = JSON.parse(await readFile(foxRateFile, 'utf8'));
+} catch (error) { if (error.code !== 'ENOENT') throw error; }
+const foxRateGuard = new FoxessRateGuard({
+  saved: savedFoxRateState,
+  persist: async state => {
+    const temporary = `${foxRateFile}.tmp`;
+    await writeFile(temporary, JSON.stringify(state), { mode: 0o600 });
+    await rename(temporary, foxRateFile);
+  }
+});
 const tariffRestartCache = new TariffCache(path.join(stateRoot, 'public-tariff-cache.json'));
 await tariffRestartCache.load();
 const tariffDisplayCache = new TariffSnapshotCache(path.join(stateRoot, 'tariff-display-cache.json'));
@@ -110,6 +136,25 @@ const cacheSuccessfulJson = packet => {
   try { const data = JSON.parse(packet.text); return packet.status === 200 && !data.errors && (data.errno === undefined || data.errno === 0); }
   catch { return false; }
 };
+const cacheableFoxReadPacket = packet => !isFoxRateLimitPacket(packet);
+
+function assertFoxBudgetAllowed(pathname) {
+  if (foxRateGuard.limited()) throw foxRateLimitError(foxRateGuard.retryAfterMs());
+  // A used daily allowance blocks commands only. Telemetry and Live WS keep monitoring.
+  if (pathname === '/op/v3/device/scheduler/enable' && foxRateGuard.allowanceUsed()) {
+    throw foxDailyAllowanceError(foxRateGuard.msUntilNextDay());
+  }
+}
+
+async function noteFoxPacket(packet, pathname) {
+  const data = parseFoxBody(packet);
+  if (isFoxRateLimit({ status: packet.status, data })) {
+    const retryAfterMs = await foxRateGuard.noteLimit();
+    throw foxRateLimitError(retryAfterMs, pathname === '/op/v3/device/scheduler/enable' ? 'write' : 'reads');
+  }
+  if (data?.errno === 0) await foxRateGuard.noteSuccess();
+  return data;
+}
 // Bounded RAM trace. No URLs, credentials, request bodies, or account identifiers.
 const octopusRequestTrace = [];
 function traceOctopus(kind, source, startedAt, status = null) {
@@ -215,13 +260,14 @@ async function isAuthorized(request) {
   return supplied.length === expected.length && timingSafeEqual(supplied, expected);
 }
 
-function sendJson(response, statusCode, body) {
+function sendJson(response, statusCode, body, headers = {}) {
   const payload = Buffer.from(JSON.stringify(body));
   response.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': payload.length,
     'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff'
+    'X-Content-Type-Options': 'nosniff',
+    ...headers
   });
   response.end(payload);
 }
@@ -259,14 +305,15 @@ let integrationWorker = null;
 function integrationSnapshot() {
   if (integrationHealth.expireAlerts()) void saveIntegrationHealth(true).catch(() => {});
   return { ...integrationHealth.snapshot(), serviceEnabled:serviceControl.enabled, storageError: integrationStorageError, refreshRequestId: integrationRefreshRequestId, worker: integrationWorker,
-    tariff:tariffTransportStatus(),octopusRequests:{activity:octopusBudget.activity,queued:octopusBudget.queue.length,nextAllowedAt:octopusBudget.nextAt,recent:octopusRequestTrace.slice()} }; }
+    tariff:tariffTransportStatus(),octopusRequests:{activity:octopusBudget.activity,queued:octopusBudget.queue.length,nextAllowedAt:octopusBudget.nextAt,recent:octopusRequestTrace.slice()},
+    foxessCalls:foxRateGuard.publicState() }; }
 function publicProblem(error) {
   const text = String(error?.message || error || '');
   const http = text.match(/HTTP (\d{3})/);
   if (http) return `Request failed (HTTP ${http[1]}).`;
   const code = text.match(/\((\d+)\)\s*$/);
   if (code) return `The service rejected the request (code ${code[1]}).`;
-  if (/too many requests|rate.?limit|KT-CT-1199/i.test(text)) return 'The API rate limit was reached. Requests will retry after the cooldown.';
+  if (/too many requests|rate.?limit|allowance|quota|KT-CT-1199/i.test(text)) return 'The API rate limit was reached. Requests pause for the cooldown.';
   if (/timed? ?out|timeout|abort/i.test(text)) return 'The service request timed out.';
   if (/auth|credential|token|API key/i.test(text)) return 'Authentication failed. Check the configured credentials.';
   return 'The service request failed. Check the connection and configuration.';
@@ -517,8 +564,10 @@ async function requestFoxOpenApi(state, pathname, requestedBody = {}, { readback
   if (Object.hasOwn(body, 'sn')) body.sn = foxSN;
   if (Object.hasOwn(body, 'deviceSN')) body.deviceSN = foxSN;
   if (Array.isArray(body.variables)) body.variables = [...new Set(body.variables)].sort();
-  const send = () => {
+  const send = async () => {
     serviceControl.assertEnabled(controlRevision);
+    // Every outbound call consumes the daily allowance, including a failed call.
+    await foxRateGuard.noteCall();
     return fetch(`https://${allowedFoxHost}${pathname}`, {
     method: 'POST',
     headers: {
@@ -532,23 +581,29 @@ async function requestFoxOpenApi(state, pathname, requestedBody = {}, { readback
     signal: AbortSignal.timeout(20_000)
     });
   };
+  assertFoxBudgetAllowed(pathname);
+  const credentialScope = createHash('sha256').update(`${foxSN}:${foxToken}`).digest('hex');
   if (pathname === '/op/v3/device/scheduler/enable') {
-    const upstream = await automationPause.runWrite(send);
-    const result = await upstream.clone().json().catch(() => null);
-    if (upstream.ok && result?.errno === 0) {
+    // Pause blocks the command first. The write budget then keeps commands 2 seconds apart.
+    const packet = await automationPause.runWrite(() => foxWriteBudget.run(
+      JSON.stringify([credentialScope, 'enable', foxCacheRevision, body]),
+      async () => responsePacket(await send())
+    ));
+    const result = await noteFoxPacket(packet, pathname);
+    if (packet.status === 200 && result?.errno === 0) {
       foxCacheRevision++;
       foxReadCache.cache.clear();
       foxReadbackUntil = Date.now() + 30_000;
     }
-    return upstream;
+    return unpackResponse(packet);
   }
   const fresh = pathname === '/op/v3/device/scheduler/get' &&
     (freshSchedule || (readback && Date.now() < foxReadbackUntil));
-  const credentialScope = createHash('sha256').update(`${foxSN}:${foxToken}`).digest('hex');
   const cacheKey = JSON.stringify([credentialScope, foxCacheRevision, pathname, body, fresh ? ++foxReadbackSerial : 0]);
   const interval = Math.max(600, Number(state.automations?.refreshIntervals?.foxess) || 600) * 1000;
   const packet = await foxReadCache.run(cacheKey, async () => responsePacket(await send()),
-    { ttl: fresh ? 0 : interval, errorTtl: fresh ? 0 : interval });
+    { ttl: fresh ? 0 : interval, errorTtl: fresh ? 0 : interval, cacheWhen: cacheableFoxReadPacket });
+  await noteFoxPacket(packet, pathname);
   return unpackResponse(packet);
 }
 
@@ -665,6 +720,7 @@ async function proxyOctopusRequest(request, response) {
 const foxessLive = new FoxessLiveTelemetry({
   loadState,
   foxOpenApiJson,
+  rateLimitState: () => foxRateGuard.publicState(),
   fetchImpl: (url,options) => { serviceControl.assertEnabled(); return fetch(url,options); }
 });
 const history = new CompactHistory({ directory: path.join(stateRoot, 'history') });
@@ -1276,7 +1332,7 @@ async function handleRequest(request, response) {
       error: status >= 400 && status < 500
         ? (error.message || 'Invalid request')
         : 'Local server error'
-    });
+    }, error.retryAfterMs ? { 'Retry-After': String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))) } : {});
   }
 }
 

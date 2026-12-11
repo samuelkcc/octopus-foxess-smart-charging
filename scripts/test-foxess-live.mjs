@@ -9,7 +9,8 @@ import {
   FOX_REST_MODE,
   FoxessLiveTelemetry,
   mapFoxWebSocketTelemetry,
-  normalizeLivePolicy
+  normalizeLivePolicy,
+  restCacheTtlMs
 } from '../linux/foxess-live.mjs';
 
 assert.equal(normalizeLivePolicy({ credentials: { foxLiveMode: FOX_LIVE_MODE } }), FOX_LIVE_POLICY_ON_DEMAND);
@@ -398,3 +399,99 @@ console.log('FoxESS Live WebSocket mapping, one-shot subscription, heartbeat, to
   await assert.rejects(connecting,/configuration changed/);
   assert.equal(portalRequests,0,'A stopped connection must not create a new FoxCloud login');
 }
+
+// REST telemetry must follow the configured FoxESS interval, not one call a minute.
+assert.equal(restCacheTtlMs({ automations: { refreshIntervals: { foxess: 3600 } } }), 3_600_000);
+assert.equal(restCacheTtlMs({}), 600_000, 'A missing interval keeps the 600 second floor');
+assert.equal(restCacheTtlMs({ automations: { refreshIntervals: { foxess: 60 } } }), 600_000);
+{
+  let clock = 1_000_000;
+  let restCalls = 0;
+  const intervalService = new FoxessLiveTelemetry({
+    loadState: async () => ({
+      automations: { refreshIntervals: { foxess: 3600 } },
+      credentials: { foxSN: 'SN-INTERVAL', foxToken: 'TOKEN-INTERVAL', foxLiveMode: FOX_REST_MODE }
+    }),
+    foxOpenApiJson: async () => {
+      restCalls += 1;
+      return { errno: 0, _fetchedAt: clock, result: [{ datas: [{ variable: 'SoC', value: 50 + restCalls }] }] };
+    },
+    now: () => clock,
+    logger: { warn() {} }
+  });
+  assert.equal((await intervalService.getTelemetry()).cached, false);
+  for (let minute = 0; minute < 59; minute++) {
+    clock += 60_000;
+    const sample = await intervalService.getTelemetry();
+    assert.equal(sample.cached, true, 'Idle telemetry must not add one REST call each minute');
+    assert.equal(sample.values.SoC, 51);
+  }
+  assert.equal(restCalls, 1, 'One configured hour uses one REST call');
+  clock += 3_600_000;
+  assert.equal((await intervalService.getTelemetry()).cached, false);
+  assert.equal(restCalls, 2);
+  intervalService.stop();
+}
+
+// A sample the Pi already holds is not a new API call for the day allowance.
+{
+  let clock = 5_000_000;
+  let upstream = 0;
+  const sharedSample = new FoxessLiveTelemetry({
+    loadState: async () => ({
+      credentials: { foxSN: 'SN-SHARED', foxToken: 'TOKEN-SHARED', foxLiveMode: FOX_REST_MODE }
+    }),
+    foxOpenApiJson: async () => {
+      upstream += 1;
+      return { errno: 0, _fetchedAt: 5_000_000, result: [{ datas: [{ variable: 'SoC', value: 40 }] }] };
+    },
+    now: () => clock,
+    logger: { warn() {} }
+  });
+  assert.equal((await sharedSample.getTelemetry({ forceRest: true })).cached, false, 'The first sample is new');
+  clock += 120_000;
+  const reused = await sharedSample.getTelemetry({ forceRest: true });
+  assert.equal(reused.cached, true, 'A reused server sample cannot count as a new call');
+  assert.equal(reused.updatedAt, new Date(5_000_000).toISOString());
+  assert.equal(upstream, 2);
+  sharedSample.stop();
+}
+
+// errno 40404 stops REST attempts and serves the last known measurements.
+{
+  let clock = 10_000_000;
+  let attempts = 0;
+  const limitedService = new FoxessLiveTelemetry({
+    loadState: async () => ({
+      credentials: { foxSN: 'SN-LIMITED', foxToken: 'TOKEN-LIMITED', foxLiveMode: FOX_REST_MODE }
+    }),
+    foxOpenApiJson: async () => {
+      attempts += 1;
+      if (attempts === 2) {
+        throw Object.assign(new Error('FoxESS rate limit reached. FoxESS reads pause for 300 seconds.'),
+          { statusCode: 429, rateLimited: true, retryAfterMs: 300_000 });
+      }
+      return { errno: 0, _fetchedAt: clock, result: [{ datas: [{ variable: 'SoC', value: 33 }] }] };
+    },
+    now: () => clock,
+    logger: { warn() {} }
+  });
+  await limitedService.getTelemetry();
+  clock += 600_001;
+  const paused = await limitedService.getTelemetry();
+  assert.equal(paused.state, 'rate-limited');
+  assert.equal(paused.cached, true, 'A cooldown serves the previous sample');
+  assert.equal(paused.values.SoC, 33);
+  assert.ok(paused.rateLimit?.cooldownUntil, 'The dashboard shows the cooldown');
+  for (let minute = 0; minute < 4; minute++) {
+    clock += 60_000;
+    await limitedService.getTelemetry();
+  }
+  assert.equal(attempts, 2, 'The cooldown blocks further REST attempts');
+  clock += 600_000;
+  assert.equal((await limitedService.getTelemetry()).cached, false, 'Telemetry resumes after the cooldown');
+  assert.equal(attempts, 3);
+  limitedService.stop();
+}
+
+console.log('FoxESS REST telemetry follows the configured interval, counts only real calls, and pauses on errno 40404.');

@@ -19,6 +19,7 @@ A development commit does not publish GitHub Pages or create a release.
 | `src/styles.css` | Existing interface appearance. |
 | `linux/server.mjs` | Authentication, protected APIs, credential storage, and service integration. |
 | `linux/foxess-live.mjs` | Live telemetry and REST fallback. |
+| `linux/foxess-rate-limit.mjs` | FoxESS call allowance, request floors, and error 40404 pause. |
 | `linux/remote-access.mjs` | Public tunnel, remote keys, and browser sessions. |
 | `src/automation-control.js` | Shared pause transport and browser command guard. |
 | `linux/automation-pause.mjs` | Persistent pause state, command barrier, expiry, and activity journal. |

@@ -40,6 +40,12 @@ const LINUX_FOX_LIVE_ENDPOINT = '/api/foxess/live';
 const LINUX_DISPATCH_SNAPSHOT_ENDPOINT = '/api/dispatch-snapshot';
 const LINUX_ACCESS_STORAGE_KEY = 'octopusFoxessDashboardAccessCode';
 const LINUX_WORKER_OCTOPUS_INTERVAL_SECONDS = 60;
+// FoxESS Cloud: 1,440 calls per inverter per day, one query per second, and one
+// write every two seconds. errno 40404 reports either limit.
+const FOX_RATE_LIMIT_ERRNO = 40404;
+const FOX_RATE_LIMIT_BACKOFF_MS = 60_000;
+// Schedule retries wait tens of seconds, not seconds. A rate limit stops retries.
+const FOX_WRITE_RETRY_BASE_MS = 30_000;
 const DASHBOARD_SECTION_VISIBILITY_KEY = 'dashboardSectionVisibilityV1';
 const DASHBOARD_SECTION_IDS = {
     intelligentOctopus: 'section-intelligent-octopus',
@@ -211,6 +217,18 @@ async function fetchJsonUnblocked(url, options = {}, timeoutMs = REQUEST_TIMEOUT
         if (service === 'octopus' && !window.linuxRuntime && window.requestPolicy) {
             const delay = window.retryDelay(upstreamResponse, result);
             if (delay) await window.requestPolicy.octopus.defer(delay);
+        }
+        if (service === 'foxess' && (isFoxRateLimitBody(result) || response.status === 429)) {
+            noteFoxRateLimit(foxRetryAfterMs(response));
+            const code = Number(result?.errno);
+            const detail = result?.error || result?.msg
+                || (code ? `FoxESS rate limit reached (code ${code}).` : 'FoxESS rate limit reached.');
+            throw Object.assign(new Error(detail), {
+                service: 'foxess',
+                rateLimited: true,
+                statusCode: response.status,
+                retryAfterMs: Math.max(0, (Number(window.foxRateLimitedUntil) || 0) - Date.now())
+            });
         }
         if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status} from ${new URL(url, window.location.href).hostname}`), {statusCode:response.status});
         if (!upstreamResponse.ok) throw Object.assign(new Error(`HTTP ${upstreamResponse.status} from Octopus`), {statusCode:upstreamResponse.status});
@@ -1224,6 +1242,8 @@ function incrementFoxApi() {
     if (apiData.date !== today) { apiData = { date: today, count: 1 }; } 
     else { apiData.count += 1; }
     localStorage.setItem('foxApiTracker', JSON.stringify(apiData));
+    // On the Pi the server counts real outbound calls and updates this display.
+    if (window.linuxRuntime) return;
     const counterSpan = document.getElementById('fox-api-counter');
     if(counterSpan) counterSpan.textContent = apiData.count;
 }
@@ -2082,12 +2102,20 @@ async function fetchLinuxLiveTelemetry(force = false) {
         if (!telemetry.cached && telemetry.source !== 'live-ws') incrementFoxApi();
         const foxText = document.getElementById('fox-api-text');
         const foxBadge = document.getElementById('fox-api-badge');
-        if (foxText) foxText.textContent = telemetry.source === 'live-ws'
-            ? '🟢 LIVE WS'
-            : (telemetry.source === 'rest' ? '🟢 OFFICIAL REST' : '🟠 REST FALLBACK');
-        if (foxBadge) foxBadge.className = telemetry.source === 'live-ws'
+        const callBudget = telemetry.rateLimit || null;
+        if (foxText) foxText.textContent = callBudget?.cooldownUntil
+            ? `🔴 RATE LIMIT · ${Math.max(1, Math.round((Number(callBudget.retryAfterMs) || 0) / 60_000))} MIN`
+            : (telemetry.source === 'live-ws'
+                ? '🟢 LIVE WS'
+                : (telemetry.source === 'rest' ? '🟢 OFFICIAL REST' : '🟠 REST FALLBACK'));
+        if (foxBadge) foxBadge.className = !callBudget?.cooldownUntil && telemetry.source === 'live-ws'
             ? 'badge off-peak countdown-border'
             : 'badge peak countdown-border';
+        // The Pi server counts real outbound calls, so its counter owns this display.
+        const foxCounter = document.getElementById('fox-api-counter');
+        if (window.linuxRuntime && foxCounter && Number.isSafeInteger(callBudget?.callsToday)) {
+            foxCounter.textContent = callBudget.callsToday;
+        }
     } catch (error) {
         renderFoxLiveStatus({
             mode: 'live-ws',
@@ -2384,6 +2412,88 @@ function toggleDashboardAccountVisibility() {
     button.textContent = isHidden ? 'Hide' : 'Show';
 }
 
+// errno 40404 reports either the daily call allowance or the per-interface frequency limit.
+function isFoxRateLimitBody(result) {
+    if (Number(result?.errno) === FOX_RATE_LIMIT_ERRNO) return true;
+    const rejected = result?.errno !== undefined && Number(result.errno) !== 0;
+    return rejected
+        && /too many attempts|request exceeds the limit|rate.?limit|allowance|quota/i.test(String(result?.msg || ''));
+}
+
+function foxRetryAfterMs(response) {
+    const seconds = Number(response?.headers?.get?.('retry-after'));
+    return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0;
+}
+
+// One cooldown is shared by every schedule writer in this browser session.
+function noteFoxRateLimit(retryAfterMs = 0) {
+    const until = Date.now() + Math.max(FOX_RATE_LIMIT_BACKOFF_MS, Number(retryAfterMs) || 0);
+    window.foxRateLimitedUntil = Math.max(Number(window.foxRateLimitedUntil) || 0, until);
+    return window.foxRateLimitedUntil;
+}
+
+function foxRateLimitActive(now = Date.now()) {
+    return now < (Number(window.foxRateLimitedUntil) || 0);
+}
+
+function foxScheduleWindow(group) {
+    const start = Number(group?.startHour || 0) * 60 + Number(group?.startMinute || 0);
+    let end = Number(group?.endHour || 0) * 60 + Number(group?.endMinute || 0);
+    if (end === 0) end = 1440;
+    return { start, end };
+}
+
+// An overnight period repeats every day, so it covers two windows in one day.
+function foxScheduleWindows(group) {
+    const { start, end } = foxScheduleWindow(group);
+    if (start < end) return [{ start, end }];
+    if (end === start) return [];
+    return [{ start, end: 1440 }, { start: 0, end }];
+}
+
+// Periods with the same mode, SOC, power, and cut-off behave the same on the inverter.
+function foxScheduleSettingsKey(group) {
+    const settings = ['fdSoc', 'fdPwr'].map(key => String(group?.extraParam?.[key] ?? group?.[key] ?? ''));
+    return [group?.workMode || '', getScheduleCutoffMode(group), ...settings].join('|');
+}
+
+// Merge each settings class into disjoint minute ranges. Adjacent equal periods merge.
+function foxScheduleCoveredMinutes(groups) {
+    const classes = new Map();
+    for (const group of (groups || []).filter(isActiveFoxSchedule)) {
+        const key = foxScheduleSettingsKey(group);
+        const spans = classes.get(key) || [];
+        spans.push(...foxScheduleWindows(group));
+        classes.set(key, spans);
+    }
+    for (const [key, spans] of classes) {
+        spans.sort((first, second) => first.start - second.start);
+        const merged = [];
+        for (const span of spans) {
+            const last = merged[merged.length - 1];
+            if (last && span.start <= last.end) last.end = Math.max(last.end, span.end);
+            else merged.push({ ...span });
+        }
+        classes.set(key, merged);
+    }
+    return classes;
+}
+
+// True when every requested minute already sits in a stored period at the same settings.
+function foxScheduleCovers(outerGroups, innerGroups) {
+    const covered = foxScheduleCoveredMinutes(outerGroups);
+    return (innerGroups || []).filter(isActiveFoxSchedule).every(inner => {
+        const spans = covered.get(foxScheduleSettingsKey(inner)) || [];
+        return foxScheduleWindows(inner).every(target =>
+            spans.some(span => span.start <= target.start && span.end >= target.end));
+    });
+}
+
+// Both directions must cover. A stored period outside the plan forces a rewrite.
+function foxSchedulesBehaveEquivalent(existingGroups, targetGroups) {
+    return foxScheduleCovers(existingGroups, targetGroups) && foxScheduleCovers(targetGroups, existingGroups);
+}
+
 function isActiveFoxSchedule(group) {
     const remaining = group?.isRemainMode ?? group?.extraParam?.isRemainMode;
     if (
@@ -2439,6 +2549,7 @@ async function fetchFoxSchedules({ expectedGroups = null, attempts = 1, refreshM
     const expectedFingerprint = expectedGroups ? scheduleFingerprint(expectedGroups) : null;
 
     for (let attempt = 1; attempt <= attempts; attempt++) {
+        let stoppedByRateLimit = false;
         try {
             const payload = { url: `https://www.foxesscloud.com${path}`, headers: getFoxHeaders(path), body: { deviceSN: globalFoxSN }, readback: expectedGroups !== null };
             if (freshSchedule) payload.freshSchedule = true;
@@ -2449,6 +2560,7 @@ async function fetchFoxSchedules({ expectedGroups = null, attempts = 1, refreshM
         
             const container = document.getElementById('fox-active-schedules');
             if (data.errno === 0 && Array.isArray(data.result?.groups)) {
+                window.lastFoxScheduleReadAt = Date.now();
                 window.foxCutoffBackupSupported = reportsBackupCutoff(data.result);
                 window.activeFoxGroups = data.result.groups.filter(isActiveFoxSchedule);
                 localWorkModeState = getEffectiveFoxWorkMode(window.baseFoxWorkMode || localWorkModeState);
@@ -2508,7 +2620,8 @@ async function fetchFoxSchedules({ expectedGroups = null, attempts = 1, refreshM
                 `}).join('');
             }
             } else {
-                throw new Error(data.msg || 'FoxESS did not return scheduler groups');
+                throw Object.assign(new Error(data.msg || 'FoxESS did not return scheduler groups'),
+                    { rateLimited: isFoxRateLimitBody(data) });
             }
 
             const schedulesMatch = expectedFingerprint === null || scheduleFingerprint(window.activeFoxGroups) === expectedFingerprint;
@@ -2520,14 +2633,16 @@ async function fetchFoxSchedules({ expectedGroups = null, attempts = 1, refreshM
             }
         } catch (e) {
             console.warn(`Fetch Schedule Error (attempt ${attempt}/${attempts})`, e);
-            if (attempt === attempts) {
+            stoppedByRateLimit = e?.rateLimited === true;
+            // A rate limit does not clear between fast readbacks.
+            if (attempt === attempts || stoppedByRateLimit) {
                 window.integrationMonitor?.failure('foxess', 'schedule-readback', e);
                 if (expectedGroups !== null || freshSchedule) throw e;
                 return window.activeFoxGroups;
             }
         }
 
-        await wait(1000 * attempt);
+        if (!stoppedByRateLimit) await wait(1000 * attempt);
     }
 
     return window.activeFoxGroups;
@@ -3132,6 +3247,11 @@ async function pushGroupsToFoxESS(groups, maxAttempts = 3, oneOff = null, rollin
                 pendingAutomationEvaluation = true;
                 throw new Error('A schedule period ended. Reconciliation queued.');
             }
+            // A rate limit needs minutes, not another attempt in the same second.
+            if (foxRateLimitActive()) {
+                throw Object.assign(new Error('FoxESS rate limit reached. The next schedule write waits for the cooldown.'),
+                    { rateLimited: true });
+            }
             if (oneOff) {
                 piOneOffState = await requestPiOneOffCharge(undefined, true);
                 if (piOneOffPlan()?.key !== oneOff.key) throw new Error('The one-off window changed. Reconciliation queued.');
@@ -3139,7 +3259,10 @@ async function pushGroupsToFoxESS(groups, maxAttempts = 3, oneOff = null, rollin
             try {
                 incrementFoxApi();
                 const data = await fetchJson(globalGasUrl, { method: 'POST', body: JSON.stringify(payload) });
-                if (data.errno !== 0) throw new Error(data.msg || `FoxESS API error ${data.errno}`);
+                if (data.errno !== 0) {
+                    throw Object.assign(new Error(data.msg || `FoxESS API error ${data.errno}`),
+                        { rateLimited: isFoxRateLimitBody(data) });
+                }
 
                 const workerReadback = window.linuxRuntime && window.linuxRole === 'worker';
                 const refreshedGroups = await fetchFoxSchedules({
@@ -3154,7 +3277,8 @@ async function pushGroupsToFoxESS(groups, maxAttempts = 3, oneOff = null, rollin
                 lastError = error;
                 window.v3SyncRetryCount = attempt;
                 console.warn(`FoxESS schedule sync failed (attempt ${attempt}/${maxAttempts})`, error);
-                if (attempt < maxAttempts) await wait(2000 * attempt);
+                if (error?.rateLimited === true || foxRateLimitActive()) break;
+                if (attempt < maxAttempts) await wait(FOX_WRITE_RETRY_BASE_MS * attempt);
             }
         }
 
@@ -3446,6 +3570,24 @@ async function evaluateLocalAutomations(btn = null, isStartup = false, oneOffOnl
         }
     }
 
+    // Skip the write when the stored periods already apply the same settings.
+    // A Smart Dispatch inside a weekly period then needs no call at all.
+    if (!rollingPlan && !oneOff && groups.length <= 5) {
+        const readIsFresh = window.lastFoxScheduleReadAt
+            && Date.now() - window.lastFoxScheduleReadAt <= Math.max(600, foxRefreshInterval) * 1000;
+        let equivalent = readIsFresh && foxSchedulesBehaveEquivalent(window.activeFoxGroups, groups);
+        if (!equivalent) {
+            try { await fetchFoxSchedules({ refreshMode: false, attempts: 1 }); }
+            catch { /* The stored schedule is unknown. Write and confirm below. */ }
+            equivalent = foxSchedulesBehaveEquivalent(window.activeFoxGroups, groups);
+        }
+        if (equivalent) {
+            console.log('FoxESS reuse: the stored periods already apply the same settings.');
+            await showConfirmation(groups);
+            return true;
+        }
+    }
+
     try {
         const result = await pushGroupsToFoxESS(groups, 3, oneOff, rollingPlan?.boundary);
         if (oneOff) {
@@ -3468,7 +3610,15 @@ async function evaluateLocalAutomations(btn = null, isStartup = false, oneOffOnl
                 console.warn('Unable to publish the failed Smart Dispatch state.', publishError);
             }
         }
-        showToast(`Automation schedules were not applied: ${error.message}`);
+        if (error.rateLimited === true) {
+            // Hold the ordinary FoxESS cycle until the shared cooldown ends.
+            window.nextFoxTime = Math.max(Number(window.nextFoxTime) || 0,
+                Number(window.foxRateLimitedUntil) || Date.now() + FOX_RATE_LIMIT_BACKOFF_MS);
+            const resumeAt = new Date(Number(window.foxRateLimitedUntil) || Date.now()).toLocaleTimeString();
+            showToast(`FoxESS rate limit reached. The next schedule write waits until ${resumeAt}.`);
+        } else {
+            showToast(`Automation schedules were not applied: ${error.message}`);
+        }
         if (btn) {
             btn.dataset.state = 'failed';
             btn.textContent = '❌ Apply Failed';
