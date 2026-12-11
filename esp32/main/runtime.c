@@ -1050,7 +1050,7 @@ static void foxess_poll(const sc_config_t *config, const cJSON *rules) {
     refresh_fox = false;
     fox_not_before = esp_timer_get_time() + 5000000;
     int retry = 0;
-    next_fox = esp_timer_get_time() + (int64_t)n(rules, "foxess_seconds", 600) * 1000000;
+    next_fox = esp_timer_get_time() + (int64_t)sc_foxess_poll_seconds(rules) * 1000000;
     cJSON *body = cJSON_CreateObject();
     cJSON_AddStringToObject(body, "sn", config->foxess_sn);
     cJSON *vars = cJSON_AddArrayToObject(body, "variables");
@@ -1397,7 +1397,7 @@ void sc_runtime_tick(const sc_config_t *config, bool network_ready) {
             }
             // A deliberate API refresh still performs its official REST read.
             if (!refresh_fox && next_fox <= esp_timer_get_time())
-                next_fox = esp_timer_get_time() + (int64_t)n(rules, "foxess_seconds", 600) * 1000000;
+                next_fox = esp_timer_get_time() + (int64_t)sc_foxess_poll_seconds(rules) * 1000000;
         }
         if (!live && was_live && esp_timer_get_time() >= fox_not_before)
             next_fox = esp_timer_get_time();

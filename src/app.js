@@ -46,6 +46,10 @@ const FOX_RATE_LIMIT_ERRNO = 40404;
 const FOX_RATE_LIMIT_BACKOFF_MS = 60_000;
 // Schedule retries wait tens of seconds, not seconds. A rate limit stops retries.
 const FOX_WRITE_RETRY_BASE_MS = 30_000;
+// One device-mode read also carries the telemetry read. The pair follows the saved
+// FoxESS interval, with a 600 second floor. A forced read stays two minutes apart.
+const FOX_MODE_FLOOR_MS = 600_000;
+const FOX_MODE_FORCE_FLOOR_MS = 120_000;
 const DASHBOARD_SECTION_VISIBILITY_KEY = 'dashboardSectionVisibilityV1';
 const DASHBOARD_SECTION_IDS = {
     intelligentOctopus: 'section-intelligent-octopus',
@@ -2158,6 +2162,11 @@ function startLinuxDispatchSnapshotPoll() {
     linuxDispatchSnapshotPollId = setInterval(pollLinuxDispatchSnapshot, 5000);
 }
 
+function foxModeReadFloorMs(force = false) {
+    const configured = Math.max(FOX_MODE_FLOOR_MS, (Number(foxRefreshInterval) || 600) * 1000);
+    return force ? Math.min(configured, FOX_MODE_FORCE_FLOOR_MS) : configured;
+}
+
 async function fetchCurrentWorkMode(forceModeUpdate = false) {
     if (!globalGasUrl || !globalFoxSN) return null;
     const path = '/op/v0/device/setting/get';
@@ -2169,8 +2178,11 @@ async function fetchCurrentWorkMode(forceModeUpdate = false) {
         let data = { errno: -1 };
         const nowMs = Date.now();
         
-        // 🛡️ API QUOTA SAVER: Cache WorkMode for 10 minutes. Saves 50% API calls!
-        if (!window.lastModeFetchTime || (nowMs - window.lastModeFetchTime >= Math.max(600, foxRefreshInterval) * 1000)) {
+        // One budget covers the mode read and the telemetry read that follows it.
+        // A forced read stays two minutes apart, so a busy dashboard cannot spend the allowance.
+        const modeFloorMs = foxModeReadFloorMs(forceModeUpdate);
+        const modeCacheFresh = window.lastModeFetchTime && (nowMs - window.lastModeFetchTime) < modeFloorMs;
+        if (!modeCacheFresh) {
             incrementFoxApi(); // Count mode call
             data = await fetchJson(globalGasUrl, { method: 'POST', body: JSON.stringify(payload) });
             if (data.errno === 0) {
@@ -2181,8 +2193,22 @@ async function fetchCurrentWorkMode(forceModeUpdate = false) {
             data = { errno: 0, result: { value: window.cachedModeValue } };
         }
 
-        incrementFoxApi(); // Always count telemetry call
-        const socData = await fetchJson(globalGasUrl, { method: 'POST', body: JSON.stringify(socPayload) });
+        // The Pi worker publishes cached telemetry every five seconds. The browser also reuses
+        // the sample behind a cached mode read, so the pair costs at most two calls per budget.
+        const sampleAt = window.lastFoxTelemetryUpdate ? Date.parse(window.lastFoxTelemetryUpdate) : 0;
+        const publishedSampleFresh = window.linuxRuntime && sampleAt && (nowMs - sampleAt) < FOX_MODE_FORCE_FLOOR_MS;
+        const reuseSample = window.lastFoxTelemetry && (publishedSampleFresh || (modeCacheFresh && sampleAt));
+        let socData;
+        if (reuseSample) {
+            socData = {
+                errno: 0,
+                _fetchedAt: sampleAt,
+                result: [{ datas: Object.entries(window.lastFoxTelemetry).map(([variable, value]) => ({ variable, value })) }]
+            };
+        } else {
+            incrementFoxApi(); // Count the telemetry call.
+            socData = await fetchJson(globalGasUrl, { method: 'POST', body: JSON.stringify(socPayload) });
+        }
         
         if (data.errno !== 0 || !data.result) throw new Error(`FoxESS mode request failed (code ${data.errno}).`);
         if (socData.errno !== 0 || !Array.isArray(socData.result?.[0]?.datas)) throw new Error(`FoxESS telemetry request failed (code ${socData.errno}).`);
@@ -3985,7 +4011,7 @@ function refreshOverviewNow() {
         }
         const jobs = [initDashboard(true, 0)];
         if (globalFoxSN && globalGasUrl) {
-            jobs.push(fetchFoxSchedules({ refreshMode: false }), fetchCurrentWorkMode(true));
+            jobs.push(fetchFoxSchedules({ refreshMode: false }), fetchCurrentWorkMode(false));
             if (window.linuxRuntime) jobs.push(fetchLinuxLiveTelemetry(true));
         }
         await Promise.allSettled(jobs);

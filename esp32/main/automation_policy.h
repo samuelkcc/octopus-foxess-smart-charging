@@ -14,6 +14,9 @@ cJSON *sc_automation_plan_with_one_off(const cJSON *rules, const cJSON *dispatch
 bool sc_rules_use_cutoff_backup(const cJSON *rules);
 cJSON *sc_rules_default(void);
 bool sc_rules_valid(const cJSON *rules);
+// FoxCloud gives 1,440 calls per inverter per day. This is the shortest safe REST poll.
+#define SC_FOXESS_MIN_POLL_SECONDS 600
+int sc_foxess_poll_seconds(const cJSON *rules);
 bool sc_dispatch_valid(const cJSON *dispatches);
 time_t sc_timestamp(const char *value);
 cJSON *sc_automation_plan(const cJSON *rules, const cJSON *dispatches, const cJSON *import_rates,

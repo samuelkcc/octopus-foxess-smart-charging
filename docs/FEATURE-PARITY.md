@@ -1,3 +1,15 @@
+# 2.8.2 FoxESS call cadence review
+
+Pi, Windows Portable and macOS run one service, so one budget covers all three.
+The Web edition has no service, so the browser now keeps its own query and write spacing.
+One device-mode read carries the telemetry read, and both use one shared budget.
+The Pi dashboard reuses published telemetry rather than requesting a second copy.
+ESP32 rules reject a FoxESS refresh below 600 seconds, and the worker raises a stored shorter value.
+Mocks cover the browser floors, the shared read budget, and the ESP32 refresh floor.
+Source commit `ab52193` for 2.8.1 is installed on the Pi 5 as release v2.8.1 through `sudo octopus-foxess-update`.
+The ESP32 on the local network runs firmware 2.7.1 with a 600 second refresh, so it did not show the Pi polling fault.
+ESP32 firmware release, one full allowance day, and measured charge windows remain unverified.
+
 # 2.8.1 FoxESS call budget review
 
 Pi and Windows Portable share one FoxESS call budget in the local service.

@@ -152,6 +152,14 @@ int main(void){
  cJSON *rules=sc_rules_default(),*empty=cJSON_CreateArray();assert(sc_rules_valid(rules));
  cJSON_SetValuestring(cJSON_GetObjectItem(rules,"charge_cutoff_mode"),"Standby");
  cJSON *bad=cJSON_Duplicate(rules,true);cJSON_AddStringToObject(bad,"octopus_key","forbidden");assert(!sc_rules_valid(bad));cJSON_Delete(bad);
+ // A REST poll shorter than ten minutes can spend the 1,440 call daily allowance.
+ cJSON *too_fast=cJSON_Duplicate(rules,true);
+ cJSON_SetNumberValue(cJSON_GetObjectItem(too_fast,"foxess_seconds"),60);
+ assert(!sc_rules_valid(too_fast));cJSON_Delete(too_fast);
+ assert(sc_foxess_poll_seconds(rules)==SC_FOXESS_MIN_POLL_SECONDS);
+ cJSON *saved_fast=cJSON_Duplicate(rules,true);
+ cJSON_SetNumberValue(cJSON_GetObjectItem(saved_fast,"foxess_seconds"),60);
+ assert(sc_foxess_poll_seconds(saved_fast)==SC_FOXESS_MIN_POLL_SECONDS);cJSON_Delete(saved_fast);
  cJSON *dispatch=cJSON_Parse("[{\"startDt\":\"2026-11-05T12:12:00Z\",\"endDt\":\"2026-11-05T13:02:00Z\"}]");
  assert(sc_dispatch_valid(dispatch));assert(!sc_dispatch_valid(NULL));
  time_t now=sc_timestamp("2026-11-05T12:15:00Z");

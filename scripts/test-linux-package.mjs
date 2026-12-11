@@ -53,4 +53,9 @@ for (const asset of ['tray.py', 'open-dashboard.sh', 'update.sh', 'foxess-signat
   assert.ok(packaged.has(asset), `The Pi package must contain ${asset}`);
 }
 
+// The Windows and macOS editions run the same service, so they inherit this package.
+const desktopBuilder = await readFile(path.join(root, 'scripts', 'build-desktop.mjs'), 'utf8');
+assert.match(desktopBuilder, /cp\('dist\/linux-package\/octopus-foxess',\s*'dist\/desktop-service'/,
+  'The desktop build must ship the same service package');
+
 console.log(`Pi package covers ${repoModules.length} modules and ${seen.size} reachable files.`);

@@ -7,11 +7,16 @@
   const saveNext = value => { try { localStorage.setItem(key, String(value)); } catch { /* Memory timing remains active. */ } };
   const lock = task => navigator.locks ? navigator.locks.request('smart-charging-octopus-api', task) : task();
   const octopus = new window.RequestBudget({ interval: 0, readNext, saveNext, lock });
-  const foxess = new window.RequestBudget({ interval: 0 });
+  // FoxCloud allows one query per second and one write every two seconds per key.
+  // The browser edition has no service in front of it, so it keeps its own spacing.
+  const foxess = new window.RequestBudget({ interval: 1_200 });
+  const foxWrite = new window.RequestBudget({ interval: 2_200 });
   let foxRevision = 0;
   let verification = 0;
   window.requestPolicy = {
     octopus,
+    foxess,
+    foxWrite,
     async run(url, options, operation) {
       let payload = {};
       try { payload = JSON.parse(options.body || '{}'); } catch { /* GET or non-JSON request. */ }
@@ -24,7 +29,7 @@
       }
       if (!window.linuxRuntime && target.startsWith('https://www.foxesscloud.com/')) {
         if (target.endsWith('/scheduler/enable')) {
-          const result = await operation();
+          const result = await foxWrite.run(JSON.stringify([target, payload.body]), operation);
           if (result.errno === 0) {
             foxRevision++;
             foxess.cache.clear();

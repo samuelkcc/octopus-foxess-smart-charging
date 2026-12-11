@@ -1,3 +1,15 @@
+# 2.8.2 — FoxESS call cadence on Web, Windows and ESP32
+
+The Web edition now keeps FoxESS queries one second apart and writes two seconds apart.
+Windows Portable and macOS run the same service as the Pi, so they keep the 2.8.1 call budget.
+Device mode and power readings now share one read budget, so a busy dashboard cannot spend the daily allowance.
+A forced device check stays at least two minutes apart, and a normal refresh follows your saved FoxESS interval.
+Set that interval to 600 seconds or more in **Settings** under **FoxESS**.
+The ESP32 rejects a FoxESS refresh below 600 seconds, and raises a saved shorter value.
+The ESP32 needs a firmware release before this change reaches the device.
+Update an installed Pi with `sudo octopus-foxess-update`. The Pi downloads the latest release archive.
+Tests use a mock FoxESS host. Physical inverter behaviour remains unverified.
+
 # 2.8.1 — FoxESS call budget on Pi
 
 The Pi now keeps FoxESS commands at least two seconds apart, and queries one second apart.

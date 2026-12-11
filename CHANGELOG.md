@@ -1,3 +1,17 @@
+# 2.8.2 — 11 December 2026
+
+Keep browser and desktop FoxESS calls inside the documented cadence.
+The Web edition now keeps FoxESS queries one second apart and writes two seconds apart.
+Windows Portable and macOS run the same service as the Pi, so they inherit the 2.8.1 call budget.
+One device-mode read now carries its telemetry read, and both share one budget.
+A forced mode and telemetry pair stays at least two minutes apart.
+A periodic refresh reuses that pair for the saved FoxESS interval, with a 600 second floor.
+The Pi dashboard reuses published telemetry instead of asking for a second copy.
+ESP32 rules now reject a FoxESS refresh below 600 seconds, and a stored shorter value is raised.
+Mock tests cover the browser cadence floors, the shared read budget, and the ESP32 refresh floor.
+A live Pi counted three outbound FoxESS calls in ten minutes before this change.
+ESP32 firmware publication and measured inverter behaviour remain unverified.
+
 # 2.8.1 — 11 December 2026
 
 Stop the Pi edition from using the whole FoxESS daily call allowance.

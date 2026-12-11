@@ -10,6 +10,7 @@ class ClockBudget extends RequestBudget {
   constructor(options) { super({ ...options, now: () => now, sleep: async ms => { sleeps.push(ms); now += ms; } }); }
 }
 const context = vm.createContext({ window: { RequestBudget: ClockBudget }, navigator: {},
+  foxRefreshInterval: 3600, Date,
   localStorage: { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) } });
 vm.runInContext(await readFile('src/request-policy.js', 'utf8'), context);
 const policy = context.window.requestPolicy;
@@ -32,4 +33,26 @@ const proxiedAuth = {body:JSON.stringify({url,body:{query:'mutation { obtainKrak
 await policy.run('https://script.google.com/macros/s/example/exec',proxiedAuth,async()=>++calls);
 await policy.run('https://script.google.com/macros/s/example/exec',proxiedAuth,async()=>++calls);
 assert.equal(calls,5,'Relayed authentication is also coalesced and cached');
-console.log('Web login has no artificial wait, preserves auth caching and real cooldowns, and leaves Pi transport unchanged.');
+
+// FoxCloud allows one query per second and one write every two seconds for one key.
+context.window.linuxRuntime = false;
+let foxReads = 0;
+let foxWrites = 0;
+const relay = 'https://script.google.com/macros/s/example/exec';
+const foxRead = sn => policy.run(relay,
+  { body: JSON.stringify({ url: 'https://www.foxesscloud.com/op/v0/device/real/query', body: { sn, variables: ['SoC'] } }) },
+  async () => ({ errno: 0, result: [{ datas: [{ variable: 'SoC', value: 60 }] }] }));
+await foxRead('first');
+assert.equal(++foxReads, 1);
+const readsBefore = sleeps.length;
+await foxRead('second');
+assert.equal(++foxReads, 2, 'A different query still runs');
+assert.deepEqual(sleeps.slice(readsBefore), [1_200], 'The browser keeps queries one second apart');
+const foxWrite = () => policy.run(relay,
+  { body: JSON.stringify({ url: 'https://www.foxesscloud.com/op/v3/device/scheduler/enable', body: { groups: [] } }) },
+  async () => ({ errno: 0 }));
+await foxWrite();
+const writesBefore = sleeps.length;
+await foxWrite();
+assert.ok(sleeps.slice(writesBefore).at(-1) >= 2_200, 'The browser keeps writes two seconds apart');
+console.log('Web login has no artificial wait, preserves auth caching and real cooldowns, and keeps browser FoxESS calls inside the documented cadence.');

@@ -11,6 +11,13 @@ static double number(const cJSON *o, const char *k, double fallback) {
     return cJSON_IsNumber(v) && isfinite(v->valuedouble) ? v->valuedouble : fallback;
 }
 static bool flag(const cJSON *o, const char *k) { return cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, k)); }
+// A saved rule below this floor can spend the whole daily allowance on REST polling.
+int sc_foxess_poll_seconds(const cJSON *rules) {
+    int seconds = (int)number(rules, "foxess_seconds", SC_FOXESS_MIN_POLL_SECONDS);
+    if (seconds < SC_FOXESS_MIN_POLL_SECONDS) seconds = SC_FOXESS_MIN_POLL_SECONDS;
+    if (seconds > 3600) seconds = 3600;
+    return seconds;
+}
 bool sc_rules_use_cutoff_backup(const cJSON *rules) {
     const cJSON *mode = cJSON_GetObjectItemCaseSensitive(rules, "charge_cutoff_mode");
     return !mode || (cJSON_IsString(mode) && !strcmp(mode->valuestring, "Backup"));
@@ -70,7 +77,7 @@ bool sc_rules_valid(const cJSON *o) {
         number(o, "discharge_price_p", -1000) < -100 || number(o, "discharge_price_p", 1001) > 1000)
         valid = false;
     if (number(o, "power_w", 0) < 100 || number(o, "power_w", 20001) > 20000 || number(o, "octopus_seconds", 0) < 60 ||
-        number(o, "octopus_seconds", 3601) > 3600 || number(o, "foxess_seconds", 0) < 60 ||
+        number(o, "octopus_seconds", 3601) > 3600 || number(o, "foxess_seconds", 0) < SC_FOXESS_MIN_POLL_SECONDS ||
         number(o, "foxess_seconds", 3601) > 3600 || number(o, "history_days", 0) < 1 ||
         number(o, "history_days", 61) > 60 || number(o, "pause_until", -1) < 0)
         valid = false;
