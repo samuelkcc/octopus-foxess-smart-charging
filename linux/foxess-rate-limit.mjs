@@ -7,6 +7,8 @@ export const FOX_WRITE_MIN_INTERVAL_MS = 2_000;
 export const FOX_DAILY_CALL_LIMIT = 1_440;
 export const FOX_BACKOFF_BASE_MS = 60_000;
 export const FOX_BACKOFF_MAX_MS = 15 * 60_000;
+// Save the running count at this step so a service restart does not lose the day.
+export const FOX_CALL_PERSIST_STEP = 25;
 
 const limitText = /too many attempts|request exceeds the limit|rate.?limit|allowance|quota/i;
 
@@ -64,8 +66,10 @@ export class FoxessRateGuard {
   async noteCall() {
     this.rollover();
     this.calls += 1;
-    // Keep routine counting in RAM. Persist only the allowance boundary.
-    if (this.calls === this.dailyLimit) await this.persist(this.record());
+    // Keep routine counting in RAM. Persist each step and the allowance boundary.
+    if (this.calls % FOX_CALL_PERSIST_STEP === 0 || this.calls === this.dailyLimit) {
+      await this.persist(this.record());
+    }
   }
   async noteLimit() {
     this.rollover();

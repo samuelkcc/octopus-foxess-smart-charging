@@ -6,6 +6,7 @@ import {
   FoxessRateGuard,
   FOX_DAILY_CALL_LIMIT,
   FOX_BACKOFF_MAX_MS,
+  FOX_CALL_PERSIST_STEP,
   foxDailyAllowanceError,
   foxRateLimitError,
   isFoxRateLimit,
@@ -50,6 +51,20 @@ assert.equal(clockGuard.publicState().callsToday, 0);
 
 const restarted = new FoxessRateGuard({ now: () => now, saved: writes.at(-1), persist: async () => {} });
 assert.equal(restarted.streak, writes.at(-1).streak, 'A restart retains the escalation');
+
+const stepWrites = [];
+const stepGuard = new FoxessRateGuard({ now: () => now, persist: async state => stepWrites.push(state) });
+for (let call = 0; call < FOX_CALL_PERSIST_STEP - 1; call++) await stepGuard.noteCall();
+assert.equal(stepWrites.length, 0, 'Routine calls stay in RAM between saved steps');
+await stepGuard.noteCall();
+assert.deepEqual(stepWrites.at(-1), { v: 1, limitedUntil: 0, streak: 0, day: stepGuard.day, calls: FOX_CALL_PERSIST_STEP },
+  'Each step saves the count so a restart keeps the day');
+for (let call = FOX_CALL_PERSIST_STEP; call < FOX_DAILY_CALL_LIMIT; call++) await stepGuard.noteCall();
+assert.equal(stepWrites.at(-1).calls, FOX_DAILY_CALL_LIMIT, 'The allowance boundary saves the count');
+const restartedCount = new FoxessRateGuard({ now: () => now, saved: stepWrites.at(-1), persist: async () => {} });
+assert.equal(restartedCount.publicState().callsToday, FOX_DAILY_CALL_LIMIT, 'A restart retains the day count');
+assert.equal(restartedCount.allowanceUsed(), true, 'A used allowance stays blocked after a restart');
+
 const invalid = new FoxessRateGuard({ now: () => now, saved: { streak: -5, calls: 'many', limitedUntil: 'soon' }, persist: async () => {} });
 assert.deepEqual([invalid.streak, invalid.calls, invalid.limitedUntil], [0, 0, 0], 'Damaged saved state cannot block requests');
 

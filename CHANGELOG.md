@@ -7,6 +7,7 @@ One call per minute in standby used that whole allowance.
 The Pi now keeps FoxESS commands at least two seconds apart, and queries one second apart.
 Error 40404 now starts a pause that grows to a maximum of 15 minutes.
 The pause and the daily call count survive a service restart.
+The Pi saves the running count every 25 calls and at the allowance boundary.
 The Pi blocks commands when its own count reaches the daily allowance.
 Telemetry and Live WS keep monitoring while commands wait.
 A rate limit stops schedule command retries at once, instead of three attempts in seconds.
@@ -14,6 +15,8 @@ Command retries now wait 30 s and 60 s, not 2 s and 4 s.
 A plan that the stored FoxESS periods already apply needs no command and no extra read.
 Overview shows FoxESS calls used today and shows an active pause on the FoxESS badge.
 Mock tests cover call spacing, the 40404 pause, restart retention, schedule reuse, and retry waits.
+A new package check lists every linux module and each import in a shipped module.
+The check failed at first, because the Pi package build did not copy the new module.
 The FoxESS access-count endpoint is not used. The Pi counts its own outbound calls.
 Measured inverter behaviour and a full 24 hour allowance day remain unverified.
 

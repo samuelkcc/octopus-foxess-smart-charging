@@ -597,8 +597,10 @@ export class FoxessLiveTelemetry {
 
     const values = mapOfficialTelemetry(data.result);
     // The server reports when it last called FoxESS. A reused sample is not a new call.
-    const updatedAt = Number(data._fetchedAt) || this.now();
-    const freshSample = !this.restCache || updatedAt > this.restCache.updatedAt;
+    // Without that stamp this call fetched the data itself, so the sample is fresh.
+    const servedAt = Number(data._fetchedAt) || 0;
+    const updatedAt = servedAt || this.now();
+    const freshSample = !this.restCache || !servedAt || updatedAt > this.restCache.updatedAt;
     if (freshSample) this.restCache = { values, updatedAt };
     this.latestValues = { ...this.restCache.values, ...this.latestValues };
     this.setFallback(
