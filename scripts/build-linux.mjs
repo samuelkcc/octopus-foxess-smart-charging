@@ -27,6 +27,7 @@ await Promise.all([
   cp(path.join(root, 'linux', 'inspect-runtime.mjs'), path.join(packageRoot, 'inspect-runtime.mjs')),
   cp(path.join(root, 'linux', 'history.mjs'), path.join(packageRoot, 'history.mjs')),
   cp(path.join(root, 'linux', 'foxess-live.mjs'), path.join(packageRoot, 'foxess-live.mjs')),
+  cp(path.join(root, 'linux', 'foxess-rate-limit.mjs'), path.join(packageRoot, 'foxess-rate-limit.mjs')),
   cp(path.join(root, 'linux', 'foxess-web-signature.mjs'), path.join(packageRoot, 'foxess-web-signature.mjs')),
   cp(path.join(root, 'linux', 'foxess-signature.wasm'), path.join(packageRoot, 'foxess-signature.wasm')),
   cp(path.join(root, 'linux', 'README-RASPBERRY-PI.md'), path.join(packageRoot, 'README-RASPBERRY-PI.md')),
