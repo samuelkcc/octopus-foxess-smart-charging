@@ -10,6 +10,8 @@ Commands also wait when the Pi reaches its own 1,440 call count for the day.
 Telemetry, Live WS, and history keep running while commands wait.
 The scheduler reuses stored FoxESS periods that already apply the same settings.
 Overview shows FoxESS calls used today, and the FoxESS badge shows an active pause.
+Update an installed Pi with `sudo octopus-foxess-update`. The Pi downloads the latest release archive.
+See the [full change log](https://github.com/samuelkcc/octopus-foxess-smart-charging/blob/main/CHANGELOG.md) for every change.
 
 Tests use a mock FoxESS host. Physical inverter behaviour remains unverified.
 [Report problems on GitHub](https://github.com/samuelkcc/octopus-foxess-smart-charging/issues).
