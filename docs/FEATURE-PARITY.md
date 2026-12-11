@@ -10,6 +10,12 @@ The Web edition shares the retry guard: one rate limit ends command retries, and
 The scheduler reuses stored periods that already give the same mode, SOC, power, and cut-off.
 
 Mocks cover the 2 s and 1 s floors, the 40404 pause, restart retention, allowance blocking, reuse, and retry waits.
+Source commit `37a1f57` is installed on the Pi 5 through `install-dev.sh`.
+The Pi runs Node 20.19.2, and the mock FoxESS tests pass there.
+A sampler counted three outbound FoxESS calls in the first minute, then no more for five minutes.
+The service journal shows no 40404 error and no start failure after that install.
+The first DEV install at `3232ca4` failed its health check and returned to 2.8.0.
+The new package check found the cause, which was a missing package file.
 Physical inverter behaviour, one full allowance day, and measured charge windows remain unverified.
 
 # 2.8.0 computer and web schedule review
