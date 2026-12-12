@@ -1286,7 +1286,7 @@ static void reconcile(const sc_config_t *config, const cJSON *rules, unsigned re
         cJSON *readback=NULL;
         // A cloud command can precede its visible scheduler update. Read again
         // without re-sending the write or waiting for the telemetry interval.
-        for(unsigned attempt=0;attempt<4;attempt++){
+        for(unsigned attempt=0;attempt<4 && http!=429;attempt++){
             if(attempt)vTaskDelay(pdMS_TO_TICKS(2000));
             cJSON_Delete(readback);readback=sc_schedule_read(config,&http,NULL);
             schedule_read_http=http;schedule_read_attempts++;

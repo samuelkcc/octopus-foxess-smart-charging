@@ -1,3 +1,16 @@
+# 2.8.4 — 12 December 2026
+
+Require a fresh FoxESS schedule read before retrying a write with an unknown result.
+Resume waits for fresh Smart Dispatch data and a fresh official REST schedule read.
+Schedule comparisons include minimum grid SOC and power.
+The web edition restores the Apply control after reusing a matching schedule.
+ESP32 starts a rate-limit pause for FoxESS error 40404 and HTTP 429.
+ESP32 keeps schedule writes at least two seconds apart.
+The ESP32 setup build runs platform-specific checks on Windows and macOS.
+The full suite runs before the firmware build.
+Mock tests cover schedule confirmation, write retries, and ESP32 request limits.
+Measured inverter behaviour and a full FoxESS allowance day remain unverified.
+
 # 2.8.3 — 12 December 2026
 
 Fix the Automations page scroll in the desktop window layout.

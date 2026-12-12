@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { pathToFileURL } from 'node:url';
 
 const root = await mkdtemp(path.join(os.tmpdir(), 'foxess-quota-'));
 const port = 30000 + Math.floor(Math.random() * 15000);
@@ -42,7 +43,7 @@ let child;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const calls = async () => (await readFile(callsFile, 'utf8')).trim().split('\n').filter(Boolean);
 async function start() {
-  child = spawn(process.execPath, ['--import', hook, 'linux/server.mjs'], {
+  child = spawn(process.execPath, ['--import', pathToFileURL(hook).href, 'linux/server.mjs'], {
     env: { ...process.env, OCTOPUS_HOST: '127.0.0.1', OCTOPUS_PORT: String(port), OCTOPUS_REMOTE_PORT: String(port + 1),
       OCTOPUS_STATE_DIR: root, OCTOPUS_WEB_ROOT: path.resolve('src') },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -111,7 +112,7 @@ try {
   assert.equal((await calls()).length, afterLimit, 'A restart makes no extra call');
   const guardContents = await readFile(guardFile, 'utf8');
   assert.equal(guardContents.includes('dummy-secret-token'), false, 'The guard file holds no credential');
-  assert.equal((await stat(guardFile)).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal((await stat(guardFile)).mode & 0o777, 0o600);
 
   // After the pause, requests resume and the incident reports recovery.
   const saved = JSON.parse(guardContents);

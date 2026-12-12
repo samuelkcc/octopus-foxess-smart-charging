@@ -48,6 +48,13 @@ const readsBefore = sleeps.length;
 await foxRead('second');
 assert.equal(++foxReads, 2, 'A different query still runs');
 assert.deepEqual(sleeps.slice(readsBefore), [1_200], 'The browser keeps queries one second apart');
+let scheduleReads = 0;
+const schedule = (freshSchedule = false) => policy.run(relay,
+  { body: JSON.stringify({ url: 'https://www.foxesscloud.com/op/v3/device/scheduler/get', freshSchedule }) },
+  async () => ++scheduleReads);
+assert.equal(await schedule(), 1);
+assert.equal(await schedule(), 1);
+assert.equal(await schedule(true), 2, 'Resume and ambiguous writes bypass the browser cache');
 const foxWrite = () => policy.run(relay,
   { body: JSON.stringify({ url: 'https://www.foxesscloud.com/op/v3/device/scheduler/enable', body: { groups: [] } }) },
   async () => ({ errno: 0 }));

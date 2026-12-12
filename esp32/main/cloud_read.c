@@ -12,21 +12,32 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-static int64_t fox_last_us, fox_until_us;
-bool sc_fox_slot(void) {
+static int64_t fox_last_us, fox_last_write_us, fox_until_us;
+bool sc_fox_slot(bool write) {
     int64_t now = esp_timer_get_time();
     if (now < fox_until_us)
         return false;
     int64_t wait = 1500000 - (now - fox_last_us);
+    int64_t write_wait = 2000000 - (now - fox_last_write_us);
+    if (write && write_wait > wait) wait = write_wait;
     if (wait > 0)
-        vTaskDelay(pdMS_TO_TICKS((wait + 999) / 1000));
-    fox_last_us = esp_timer_get_time();
+        vTaskDelay(pdMS_TO_TICKS((wait + 999) / 1000) + 1);
+    now = esp_timer_get_time();
+    if (now < fox_until_us) return false;
+    fox_last_us = now;
+    if (write) fox_last_write_us = now;
     return true;
 }
-void sc_fox_cooldown(int seconds) {
-    int64_t until = esp_timer_get_time() + (int64_t)(seconds > 60 ? seconds : 600) * 1000000;
+
+int sc_fox_response_status(int status, const cJSON *body, int retry_after) {
+    const cJSON *code = cJSON_GetObjectItemCaseSensitive(body, "errno");
+    bool limited = status == 429 || (cJSON_IsNumber(code) && code->valuedouble == 40404) ||
+                   (cJSON_IsString(code) && !strcmp(code->valuestring, "40404"));
+    if (!limited) return status;
+    int64_t until = esp_timer_get_time() + (int64_t)(retry_after > 60 ? retry_after : 600) * 1000000;
     if (until > fox_until_us)
         fox_until_us = until;
+    return 429;
 }
 #define LIMIT 65536
 typedef struct {
@@ -115,7 +126,7 @@ cJSON *sc_cloud_read(const sc_config_t *config, bool fox, const char *path, cons
         mbedtls_platform_zeroize(raw, sizeof(raw));
         mbedtls_platform_zeroize(encoded, sizeof(encoded));
     }
-    if (fox && !sc_fox_slot()) {
+    if (fox && !sc_fox_slot(false)) {
         *http = 429;
         *retry_after = 600;
         goto done;
@@ -123,10 +134,9 @@ cJSON *sc_cloud_read(const sc_config_t *config, bool fox, const char *path, cons
     esp_err_t result = esp_http_client_perform(client);
     *http = esp_http_client_get_status_code(client);
     *retry_after = buffer.retry;
-    if (fox && *http == 429)
-        sc_fox_cooldown(buffer.retry);
     if (result == ESP_OK && !buffer.overflow)
         out = cJSON_Parse(buffer.bytes);
+    if (fox) *http = sc_fox_response_status(*http, out, buffer.retry);
 done:
     if (client)
         esp_http_client_cleanup(client);

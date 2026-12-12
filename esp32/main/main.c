@@ -130,7 +130,7 @@ static bool start_connection(void) {
 static cJSON *status_json(void) {
     cJSON *object = cJSON_CreateObject();
     cJSON_AddStringToObject(object,"firmware","Smart Charging ESP32");
-    cJSON_AddStringToObject(object,"version","2.8.3");
+    cJSON_AddStringToObject(object,"version","2.8.4");
     cJSON_AddBoolToObject(object,"automation_enabled",sc_runtime_enabled());
     cJSON_AddBoolToObject(object,"configured",settings_saved);
     cJSON_AddBoolToObject(object,"network_trial_active",network_trial_active);
@@ -266,18 +266,18 @@ static cJSON *api_test(bool foxess) {
         mbedtls_platform_zeroize(credentials,sizeof(credentials));
         mbedtls_platform_zeroize(encoded,sizeof(encoded));
     }
-    if(foxess&&!sc_fox_slot()){cJSON_AddBoolToObject(result,"connected",false);cJSON_AddStringToObject(result,"status","FoxESS cooldown is active");esp_http_client_cleanup(client);goto done;}
+    if(foxess&&!sc_fox_slot(false)){cJSON_AddBoolToObject(result,"connected",false);cJSON_AddStringToObject(result,"status","FoxESS cooldown is active");esp_http_client_cleanup(client);goto done;}
     esp_err_t request_result=esp_http_client_perform(client);
     int status=esp_http_client_get_status_code(client);
-    if(!foxess)sc_runtime_octopus_setup_result(status,buffer.retry_after);
+    cJSON *json = request_result==ESP_OK && !buffer.overflow ? cJSON_Parse(buffer.bytes) : NULL;
+    if(foxess)status=sc_fox_response_status(status,json,buffer.retry_after);
+    else sc_runtime_octopus_setup_result(status,buffer.retry_after);
     if (status==429) {
-        if(foxess)sc_fox_cooldown(buffer.retry_after);
         int seconds=buffer.retry_after>60?buffer.retry_after:600;
         int64_t until=esp_timer_get_time()+(int64_t)seconds*1000000;
         if (until>next_test_us) next_test_us=until;
     }
     cJSON_AddNumberToObject(result,"http_status",status);
-    cJSON *json = request_result==ESP_OK && !buffer.overflow ? cJSON_Parse(buffer.bytes) : NULL;
     bool success=false;
     if (foxess) {
         cJSON *error=cJSON_GetObjectItemCaseSensitive(json,"errno");

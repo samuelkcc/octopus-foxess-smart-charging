@@ -4,5 +4,5 @@
 cJSON *sc_cloud_read(const sc_config_t *config, bool fox, const char *path, const cJSON *body, const char *token,
                      int *http, int *retry_after);
 
-bool sc_fox_slot(void);
-void sc_fox_cooldown(int seconds);
+bool sc_fox_slot(bool write);
+int sc_fox_response_status(int status, const cJSON *body, int retry_after);

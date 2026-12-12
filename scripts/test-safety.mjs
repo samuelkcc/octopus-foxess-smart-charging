@@ -38,6 +38,7 @@ for (const edition of ['web', 'pi']) {
     getWeeklyForceConfig = () => ({ enabled: true, startTime: '17:00', endTime: '21:00', days: [1] });
     getWeeklyDischargeConfig = () => ({ enabled: true, startTime: '17:30', endTime: '20:30', days: [1] });
     fetchCurrentWorkMode = async () => {};
+    fetchFoxSchedules = async () => [];
     pushGroupsToFoxESS = async groups => { sent.push(groups); return { groups, droppedCount: 0 }; };
     window.currentDispatches = [{ startDt: new Date(2026, 9, 26, 18, 11).toISOString(), endDt: new Date(2026, 9, 26, 19).toISOString() }];
   `, context);

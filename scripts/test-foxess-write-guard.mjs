@@ -18,9 +18,10 @@ const field = id => {
 };
 const store = new Map();
 const waits = [];
+const listeners = new Map();
 const context = vm.createContext({
   console: { log() {}, warn() {} }, Date: Clock,
-  window: { addEventListener() {}, location: { href: 'https://test.invalid/' } },
+  window: { addEventListener: (name, fn) => listeners.set(name, fn), location: { href: 'https://test.invalid/' } },
   document: { addEventListener() {}, getElementById: field, querySelectorAll: () => [], documentElement: { querySelector: selector => field(selector.slice(1)) } },
   localStorage: { getItem: key => store.get(key) || null, setItem: (key, value) => store.set(key, value) },
   sessionStorage: { getItem: () => null },
@@ -45,6 +46,7 @@ getWeeklyDischargeConfig = () => ({ enabled: false, startTime: '', endTime: '', 
 window.currentDispatches = [{ startDt: new Date(2026,9,27,0,30).toISOString(), endDt: new Date(2026,9,27,2,0).toISOString() }];
 globalThis.testGroups = [{ startHour: 0, startMinute: 0, endHour: 5, endMinute: 30, workMode: 'ForceCharge', extraParam: { fdSoc: 100, fdPwr: 5000 } }];
 globalThis.realPush = pushGroupsToFoxESS;
+globalThis.realRead = fetchFoxSchedules;
 globalThis.pushes = [];
 globalThis.reads = 0;
 globalThis.writes = 0;
@@ -56,10 +58,9 @@ field('toggle-discharge-overrides-charge').checked = true;
 // Command retries wait tens of seconds, and a rate limit ends them at once.
 const period = { startHour: 0, startMinute: 0, endHour: 5, endMinute: 30, workMode: 'ForceCharge', extraParam: { fdSoc: 100, fdPwr: 5000 } };
 vm.runInContext(`
-fetchJson = async () => ({ errno: 0, result: {} });
-fetchFoxSchedules = async () => { throw new Error('FoxESS did not confirm the updated schedules'); };
+fetchJson = async () => ({ errno: 123, msg: 'FoxESS rejected the command' });
 `, context);
-await assert.rejects(vm.runInContext('realPush(testGroups, 3)', context), /did not confirm/);
+await assert.rejects(vm.runInContext('realPush(testGroups, 3)', context), /rejected the command/);
 assert.deepEqual(waits, [30_000, 60_000], 'Command retries pause 30 s then 60 s, not 2 s and 4 s');
 
 waits.length = 0;
@@ -74,7 +75,26 @@ assert.deepEqual(waits, [], 'A rate limit adds no retry pause');
 vm.runInContext('window.foxRateLimitedUntil = Date.now() + 60000; writes = 0;', context);
 await assert.rejects(vm.runInContext('realPush(testGroups, 3)', context), /waits for the cooldown/);
 assert.equal(vm.runInContext('writes', context), 0, 'The shared cooldown blocks the next command before transport');
-vm.runInContext('window.foxRateLimitedUntil = 0;', context);
+vm.runInContext('window.foxRateLimitedUntil = 0; foxWriteNeedsReadback = false;', context);
+
+vm.runInContext(`
+globalThis.attempts = [];
+fetchJson = async () => { attempts.push('write'); throw new Error('No readable response'); };
+fetchFoxSchedules = async ({freshSchedule}) => {
+  attempts.push(freshSchedule ? 'fresh read' : 'cached read');
+  return testGroups;
+};
+`, context);
+await vm.runInContext('realPush(testGroups, 3)', context);
+assert.deepEqual(plain(context.attempts), ['write', 'fresh read'], 'A matching official readback prevents a second write');
+
+vm.runInContext(`
+attempts = [];
+fetchFoxSchedules = async () => { attempts.push('read'); throw new Error('Readback unavailable'); };
+`, context);
+await assert.rejects(vm.runInContext('realPush(testGroups, 3)', context), /Readback unavailable/);
+assert.deepEqual(plain(context.attempts), ['write', 'read', 'read'], 'An unreadable schedule prevents a retry');
+vm.runInContext('foxWriteNeedsReadback = false;', context);
 
 // Reuse rules: same settings and same covered minutes need no command.
 const stored = vm.runInContext(`[
@@ -126,4 +146,46 @@ vm.runInContext('window.activeFoxGroups = __split.map(g => ({ ...g, extraParam: 
 await vm.runInContext('evaluateLocalAutomations(null, true)', context);
 assert.equal(vm.runInContext('pushes.length', context), 1, 'Different settings must rewrite the schedule');
 
-console.log('Shared engine reuse and retry guard passed: covered plans write nothing, unequal settings write, command retries pause 30 s then 60 s, and errno 40404 stops further commands.');
+vm.runInContext('window.activeFoxGroups = __split; pushes = []; reads = 0;', context);
+field('adv-min-soc').value = '40';
+await vm.runInContext('evaluateLocalAutomations(null, true)', context);
+assert.equal(vm.runInContext('pushes.length', context), 1, 'A change to the minimum grid SOC must rewrite the schedule');
+field('adv-min-soc').value = '';
+
+vm.runInContext(`
+globalThis.publications = [];
+publishLinuxDispatchSnapshot = async (_dispatches, status) => publications.push(status);
+window.lastFoxScheduleReadAt = 0;
+fetchFoxSchedules = realRead;
+fetchJson = async () => { throw Object.assign(new Error('Rate limit reached'), {rateLimited:true}); };
+pushes = [];
+`, context);
+assert.equal(await vm.runInContext('evaluateLocalAutomations(null, false)', context), false);
+assert.deepEqual(plain(context.publications), ['failed'], 'A failed official read cannot confirm an expired matching cache');
+assert.equal(context.pushes.length, 0);
+
+vm.runInContext(`
+window.linuxRuntime = false;
+window.lastFoxScheduleReadAt = Date.now();
+`, context);
+const button = field('btn-save-unified');
+assert.equal(await vm.runInContext("evaluateLocalAutomations(document.getElementById('btn-save-unified'))", context), true);
+assert.equal(button.disabled, false, 'Apply is usable again when the existing schedule already matches');
+assert.equal(context.pushes.length, 0);
+
+vm.runInContext(`
+initDashboard = async () => {};
+fetchFoxSchedules = async ({freshSchedule}) => {
+  attempts.push(freshSchedule ? 'fresh read' : 'cached read');
+  return __split;
+};
+attempts = [];
+`, context);
+listeners.get('automation-resumed')();
+assert.equal(await vm.runInContext('evaluateLocalAutomations(null, false)', context), false, 'Resume waits for valid dispatches');
+assert.deepEqual(plain(context.attempts), []);
+vm.runInContext('automationDispatchAt = Date.now();', context);
+assert.equal(await vm.runInContext('evaluateLocalAutomations(null, false)', context), true);
+assert.deepEqual(plain(context.attempts), ['fresh read'], 'Resume must bypass the scheduler cache');
+
+console.log('FoxESS schedule reuse, fresh resume, failed-read handling, SOC comparison, Apply recovery, and guarded write retries passed.');

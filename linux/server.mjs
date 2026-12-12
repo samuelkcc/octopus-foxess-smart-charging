@@ -536,7 +536,7 @@ async function proxyFoxRequest(request, response) {
   const state = await loadState();
   const upstream = await requestFoxOpenApi(state, target.pathname, payload.body || {}, {
     readback: payload.readback === true,
-    freshSchedule: payload.freshSchedule === true && !desktopHost && isLoopback(request) && isExplicitWorkerRequest(request)
+    freshSchedule: payload.freshSchedule === true && isLoopback(request) && isExplicitWorkerRequest(request)
   });
   const upstreamData = await upstream.clone().json().catch(() => null);
   if (upstream.ok && upstreamData?.errno === 0) {
@@ -566,6 +566,7 @@ async function requestFoxOpenApi(state, pathname, requestedBody = {}, { readback
   if (Array.isArray(body.variables)) body.variables = [...new Set(body.variables)].sort();
   const send = async () => {
     serviceControl.assertEnabled(controlRevision);
+    assertFoxBudgetAllowed(pathname);
     // Every outbound call consumes the daily allowance, including a failed call.
     await foxRateGuard.noteCall();
     return fetch(`https://${allowedFoxHost}${pathname}`, {

@@ -1,3 +1,18 @@
+# 2.8.4 FoxESS schedule confirmation review
+
+Pi, Windows Portable, macOS, and Web read the schedule before they retry a write with an unknown result.
+An unsuccessful fresh read cannot confirm an expired schedule from the browser cache.
+Resume requires current dispatches and a fresh official REST schedule read.
+Schedule comparisons include minimum grid SOC and power.
+The web edition restores Apply when the existing schedule already matches.
+ESP32 uses one rate-limit pause for FoxESS error 40404 and HTTP 429.
+ESP32 spaces writes by at least two seconds.
+The Windows test loader uses a file URL for the mock module.
+The full suite runs before ESP32 firmware compilation.
+The Windows and macOS setup jobs test the setup app before packaging it.
+Mock tests check these changes.
+Measured inverter behaviour and a full FoxESS allowance day remain unverified.
+
 # 2.8.3 Automations page scroll review
 
 The desktop Automations page scrolls as one region, so a long rule list is never clipped inside a panel.

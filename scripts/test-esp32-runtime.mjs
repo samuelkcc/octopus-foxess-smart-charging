@@ -35,7 +35,7 @@ try{
  const setupBuilt=spawnSync('cc',[...flags,path.join(root,'esp32/tests/service_setup_test.c'),path.join(json,'cJSON.c'),'-o',setup],{encoding:'utf8'});if(setupBuilt.status)throw Error(setupBuilt.stderr);
  const setupTest=spawnSync(setup,[],{encoding:'utf8'});process.stdout.write(setupTest.stdout);if(setupTest.status)throw Error(setupTest.stderr);
  const cloud=path.join(temp,'cloud-test');
- const cloudBuilt=spawnSync('cc',['-std=c11','-D_DARWIN_C_SOURCE','-D_DEFAULT_SOURCE','-Wall','-Wextra','-Werror','-I'+path.join(root,'esp32/tests/stubs'),'-I'+path.join(root,'esp32/main'),'-I'+json,path.join(root,'esp32/tests/cloud_test.c'),path.join(root,'esp32/main/cloud_read.c'),path.join(json,'cJSON.c'),'-o',cloud],{encoding:'utf8'});
+ const cloudBuilt=spawnSync('cc',['-std=c11','-D_DARWIN_C_SOURCE','-D_DEFAULT_SOURCE','-DSC_TEST_TASK_DELAY','-Wall','-Wextra','-Werror','-I'+path.join(root,'esp32/tests/stubs'),'-I'+path.join(root,'esp32/main'),'-I'+json,path.join(root,'esp32/tests/cloud_test.c'),path.join(root,'esp32/main/cloud_read.c'),path.join(json,'cJSON.c'),'-o',cloud],{encoding:'utf8'});
  if(cloudBuilt.status!==0)throw Error(cloudBuilt.stderr||cloudBuilt.stdout);
  const cloudTest=spawnSync(cloud,[],{encoding:'utf8'});process.stdout.write(cloudTest.stdout);if(cloudTest.status!==0)throw Error(cloudTest.stderr||'Cloud transport test failed');
 }finally{await rm(temp,{recursive:true,force:true});}

@@ -1,3 +1,18 @@
+# 2.8.4 — FoxESS schedule confirmation and ESP32 limits
+
+Resume waits for new Smart Dispatch data and a fresh FoxESS schedule read.
+If a schedule write has an unknown result, the app reads the schedule before another write.
+The app checks minimum grid SOC and power before it reuses existing periods.
+The web edition makes Apply available again after it reuses a schedule.
+ESP32 starts a rate-limit pause after FoxESS error 40404 or HTTP 429.
+ESP32 keeps schedule writes at least two seconds apart.
+The Automations page keeps the single scroll area introduced in 2.8.3.
+Mock tests check the schedule and rate-limit fixes.
+Measured inverter behaviour and a full FoxESS allowance day remain unverified.
+
+Update an installed Pi with `sudo octopus-foxess-update`.
+On ESP32, check for firmware 2.8.4 in **Settings → ESP32 firmware update**.
+
 # 2.8.3 — Automations page scroll fix
 
 The Automations page now scrolls as one page, so long rule lists are no longer cut off inside a panel.

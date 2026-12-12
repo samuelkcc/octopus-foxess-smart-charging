@@ -9,6 +9,8 @@ permissions:
 jobs:
   firmware:
     runs-on: ubuntu-latest
+    outputs:
+      ota_ready: ${{ steps.ota.outputs.ready }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -30,9 +32,13 @@ jobs:
             .build/esp32-firmware/partition_table/partition-table.bin
             .build/esp32-firmware/ota_data_initial.bin
           include-hidden-files: true
-      # The deploy site build needs a frozen OTA record, so it runs after the binary upload.
+      - name: Check for a frozen OTA record
+        id: ota
+        run: node -e "console.log('ready=' + (require('./esp32/ota-release.json').version === require('./package.json').version))" >> "$GITHUB_OUTPUT"
       - run: npm run build:esp32-deploy
+        if: steps.ota.outputs.ready == 'true'
       - uses: actions/upload-artifact@v4
+        if: steps.ota.outputs.ready == 'true'
         with:
           name: ESP32-Deploy-Web
           path: dist/esp32-deploy
@@ -40,6 +46,7 @@ jobs:
 
   desktop:
     needs: firmware
+    if: needs.firmware.outputs.ota_ready == 'true'
     strategy:
       matrix:
         include:
@@ -62,9 +69,9 @@ jobs:
         with:
           name: esp32-firmware-build
           path: .build/esp32-firmware
-      - run: sh scripts/prepare-esp32-tests-ci.sh
-      - run: npm run check
+      # The firmware job already ran the full suite, including the POSIX service checks.
       - run: npm run build:dev
+      - run: npm run test:esp32-setup
       - run: node scripts/build-esp32-setup.mjs --${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:

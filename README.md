@@ -10,7 +10,7 @@ A free, open-source home energy controller and dashboard.
 When Intelligent Octopus Go allocates low-cost EV charging windows, Smart Charging schedules the home solar-storage battery to charge alongside the EV.
 FoxESS Force Charge prevents the home battery from discharging into the EV during those windows.
 
-**Version 2.8.3 · ESP32, Raspberry Pi, Windows Portable and Web**
+**Version 2.8.4 · ESP32, Raspberry Pi, Windows Portable and Web**
 
 <sub>Independent hobby software by SCKC. Not affiliated with Octopus Energy or FoxESS.</sub>
 

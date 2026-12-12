@@ -19,7 +19,6 @@
 
 #define RESPONSE_LIMIT 32768
 typedef struct { char *text; size_t used; bool overflow; int retry_after; } read_buffer_t;
-static int64_t cooldown_until_us;
 static esp_err_t on_http(esp_http_client_event_t *event) {
     read_buffer_t *buffer=event->user_data;
     if(event->event_id==HTTP_EVENT_ON_HEADER && event->header_key && event->header_value && !strcasecmp(event->header_key,"Retry-After")){
@@ -34,15 +33,9 @@ static esp_err_t on_http(esp_http_client_event_t *event) {
     return ESP_OK;
 }
 
-static int64_t last_request_us;
 static cJSON *request_schedule(const sc_config_t *settings,const cJSON *groups,int *http_status) {
     if(groups&&sc_runtime_paused()){*http_status=403;return NULL;}
-    if(esp_timer_get_time()<cooldown_until_us){*http_status=429;return NULL;}
     const char *path=groups?"/op/v3/device/scheduler/enable":"/op/v3/device/scheduler/get";
-    int64_t gap=1500000-(esp_timer_get_time()-last_request_us);
-    if(gap>0)vTaskDelay(pdMS_TO_TICKS((gap+999)/1000));
-    if(!sc_fox_slot()){*http_status=429;return NULL;}
-    last_request_us=esp_timer_get_time();
     char timestamp[32],input[512],signature[33]={0};
     snprintf(timestamp,sizeof(timestamp),"%lld",(long long)time(NULL)*1000);
     snprintf(input,sizeof(input),"%s\\r\\n%s\\r\\n%s",path,settings->foxess_key,timestamp);
@@ -70,7 +63,9 @@ static cJSON *request_schedule(const sc_config_t *settings,const cJSON *groups,i
         if(!cJSON_AddItemToObject(body,"groups",copy)){cJSON_Delete(copy);body_ok=false;}
     }
     char *text=body_ok?cJSON_PrintUnformatted(body):NULL;
-    if(client && text) {
+    if(client && text && !sc_fox_slot(groups!=NULL)) {*http_status=429;}
+    else if(client && text && groups && sc_runtime_paused()) {*http_status=403;}
+    else if(client && text) {
         esp_http_client_set_method(client,HTTP_METHOD_POST);
         esp_http_client_set_header(client,"Content-Type","application/json");
         esp_http_client_set_header(client,"token",settings->foxess_key);
@@ -80,9 +75,8 @@ static cJSON *request_schedule(const sc_config_t *settings,const cJSON *groups,i
         esp_http_client_set_post_field(client,text,strlen(text));
         esp_err_t result=esp_http_client_perform(client);
         *http_status=esp_http_client_get_status_code(client);
-        if(*http_status==429)sc_fox_cooldown(buffer.retry_after);
-        if(*http_status==429)cooldown_until_us=esp_timer_get_time()+(int64_t)(buffer.retry_after>60?buffer.retry_after:600)*1000000;
         if(result==ESP_OK && !buffer.overflow)response=cJSON_Parse(buffer.text);
+        *http_status=sc_fox_response_status(*http_status,response,buffer.retry_after);
     }
     if(client)esp_http_client_cleanup(client);
     if(text){mbedtls_platform_zeroize(text,strlen(text));free(text);}

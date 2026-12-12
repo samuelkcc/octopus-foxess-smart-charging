@@ -24,6 +24,9 @@ let piOneOffState = null;
 let piOneOffAvailable = false;
 let piOneOffDispatchAt = 0;
 let automationDispatchAt = 0;
+let automationResumePending = false;
+let automationResumeRevision = 0;
+let foxWriteNeedsReadback = false;
 let nextRollingScheduleAt = Infinity;
 let confirmedRollingFingerprint = null;
 let piOneOffAttemptAt = 0;
@@ -238,7 +241,9 @@ async function fetchJsonUnblocked(url, options = {}, timeoutMs = REQUEST_TIMEOUT
         if (!upstreamResponse.ok) throw Object.assign(new Error(`HTTP ${upstreamResponse.status} from Octopus`), {statusCode:upstreamResponse.status});
         if (service === 'octopus' && !result) throw new Error('Octopus returned an unreadable response. Try again later.');
         const fetchedAt = Number(response.headers?.get?.('X-Smart-Charging-Fetched-At'));
-        if (fetchedAt && result && typeof result === 'object') result._fetchedAt = fetchedAt;
+        if (result && typeof result === 'object' && (fetchedAt || channel === '/op/v3/device/scheduler/get')) {
+            result._fetchedAt = fetchedAt || Date.now();
+        }
         if (scheduleCommandSucceeded(url, options, result)) window.nextFoxTime = Date.now() + Math.max(600, foxRefreshInterval) * 1000;
         if (service) {
             const rejected = result?.errno !== undefined && result.errno !== 0;
@@ -1782,6 +1787,7 @@ async function refreshDashboard(isAutoRefresh = false, retryCount = 1) {
         // 1–2. Authenticate and fetch Octopus dashboard data. On Raspberry Pi,
         // the service performs authentication so API credentials never enter a
         // remote mobile or LAN browser.
+        const resumeRevision = automationResumeRevision;
         let gqlData;
         if (window.linuxRuntime && !workerOnlyQuery) {
             connectionStep = 'Reading server data';
@@ -1821,8 +1827,10 @@ async function refreshDashboard(isAutoRefresh = false, retryCount = 1) {
         }
         window.currentDispatches = dispatches;
         if (!window.linuxRuntime || workerOnlyQuery) {
-            if (Array.isArray(gqlResult.plannedDispatches)) automationDispatchAt = Date.now();
-            if (workerOnlyQuery && piOneOffAvailable) piOneOffDispatchAt = Date.now();
+            if (resumeRevision === automationResumeRevision) {
+                if (Array.isArray(gqlResult.plannedDispatches)) automationDispatchAt = Date.now();
+                if (workerOnlyQuery && piOneOffAvailable) piOneOffDispatchAt = Date.now();
+            }
         }
         await updateLinuxLiveDemand(dispatches);
         renderProtectionOverview();
@@ -1833,7 +1841,7 @@ async function refreshDashboard(isAutoRefresh = false, retryCount = 1) {
         // publishes this exact revision as syncing; dashboards consume that
         // authoritative snapshot and never a separate Octopus response.
         const dispatchesChanged = updateDispatchScheduleFingerprint(dispatches);
-        if (dispatchesChanged) {
+        if (dispatchesChanged || (automationResumePending && automationDispatchAt)) {
             if (window.linuxRuntime && window.linuxRole === 'worker') {
                 const dispatchEnabled = document.getElementById('toggle-auto-dispatch')?.checked === true
                     || readStoredJson('foxAutomations', {}).dispatchCheck === true;
@@ -2477,10 +2485,15 @@ function foxScheduleWindows(group) {
     return [{ start, end: 1440 }, { start: 0, end }];
 }
 
-// Periods with the same mode, SOC, power, and cut-off behave the same on the inverter.
+// Include every control the automation sends to FoxESS.
 function foxScheduleSettingsKey(group) {
-    const settings = ['fdSoc', 'fdPwr'].map(key => String(group?.extraParam?.[key] ?? group?.[key] ?? ''));
-    return [group?.workMode || '', getScheduleCutoffMode(group), ...settings].join('|');
+    const mode = group.workMode;
+    const cutoff = mode === 'ForceCharge' ? getScheduleCutoffMode(group) : '';
+    const param = key => group.extraParam?.[key] ?? group[key] ?? '';
+    const defaultSoc = mode === 'ForceCharge' ? 100 : mode === 'ForceDischarge' ? 11 : '';
+    const soc = param('fdSoc');
+    const settings = mode === 'SelfUse' ? [] : [soc === '' ? defaultSoc : soc, param('minSocOnGrid'), param('fdPwr')];
+    return [mode, cutoff, ...settings].join(':');
 }
 
 // Merge each settings class into disjoint minute ranges. Adjacent equal periods merge.
@@ -2550,30 +2563,24 @@ function reportsBackupCutoff(result) {
         getScheduleCutoffMode(group) === 'Backup');
 }
 
-function scheduleFingerprint(groups) {
+function scheduleFingerprint(groups, manual = false) {
     return (groups || [])
         .filter(isActiveFoxSchedule)
         .map(group => {
-            const defaultSoc = group.workMode === 'ForceCharge' ? 100 : (group.workMode === 'ForceDischarge' ? 11 : '');
-            return [
-                group.startHour,
-                group.startMinute,
-                group.endHour,
-                group.endMinute,
-                group.workMode,
-                group.workMode === 'SelfUse' ? '' : group.extraParam?.fdSoc ?? group.fdSoc ?? defaultSoc,
-                group.workMode === 'ForceCharge' ? getScheduleCutoffMode(group) : ''
-            ].join(':');
+            const times = [group.startHour, group.startMinute, group.endHour, group.endMinute];
+            if (!manual) return [...times, foxScheduleSettingsKey(group)].join(':');
+            const mode = group.workMode;
+            const defaultSoc = mode === 'ForceCharge' ? 100 : mode === 'ForceDischarge' ? 11 : '';
+            const soc = mode === 'SelfUse' ? '' : group.extraParam?.fdSoc ?? group.fdSoc ?? defaultSoc;
+            return [...times, mode, soc, mode === 'ForceCharge' ? getScheduleCutoffMode(group) : ''].join(':');
         })
         .sort()
         .join('|');
 }
 
-async function fetchFoxSchedules({ expectedGroups = null, attempts = 1, refreshMode = true, freshSchedule = false } = {}) {
+async function fetchFoxSchedules({ expectedGroups = null, attempts = 1, refreshMode = true, freshSchedule = false, manual = false } = {}) {
     if (!globalGasUrl || !globalFoxSN) return [];
     const path = '/op/v3/device/scheduler/get';
-    const expectedFingerprint = expectedGroups ? scheduleFingerprint(expectedGroups) : null;
-
     for (let attempt = 1; attempt <= attempts; attempt++) {
         let stoppedByRateLimit = false;
         try {
@@ -2581,12 +2588,12 @@ async function fetchFoxSchedules({ expectedGroups = null, attempts = 1, refreshM
             if (freshSchedule) payload.freshSchedule = true;
             incrementFoxApi();
             const options = { method: 'POST', body: JSON.stringify(payload) };
-            if (freshSchedule) options.headers = { 'X-Octopus-Worker': '1' };
+            if (freshSchedule && window.linuxRole === 'worker') options.headers = { 'X-Octopus-Worker': '1' };
             const data = await fetchJson(globalGasUrl, options);
         
             const container = document.getElementById('fox-active-schedules');
             if (data.errno === 0 && Array.isArray(data.result?.groups)) {
-                window.lastFoxScheduleReadAt = Date.now();
+                window.lastFoxScheduleReadAt = Number(data._fetchedAt) || Date.now();
                 window.foxCutoffBackupSupported = reportsBackupCutoff(data.result);
                 window.activeFoxGroups = data.result.groups.filter(isActiveFoxSchedule);
                 localWorkModeState = getEffectiveFoxWorkMode(window.baseFoxWorkMode || localWorkModeState);
@@ -2650,7 +2657,9 @@ async function fetchFoxSchedules({ expectedGroups = null, attempts = 1, refreshM
                     { rateLimited: isFoxRateLimitBody(data) });
             }
 
-            const schedulesMatch = expectedFingerprint === null || scheduleFingerprint(window.activeFoxGroups) === expectedFingerprint;
+            const schedulesMatch = expectedGroups === null || (manual
+                ? scheduleFingerprint(window.activeFoxGroups, true) === scheduleFingerprint(expectedGroups, true)
+                : foxSchedulesBehaveEquivalent(window.activeFoxGroups, expectedGroups));
             if (!schedulesMatch && attempt === attempts) throw new Error('FoxESS did not confirm the updated schedules');
             if (schedulesMatch) {
                 window.integrationMonitor?.success('foxess', 'schedule-readback');
@@ -3243,6 +3252,14 @@ function getForceChargeOverviewLabel(sources) {
     return 'Forced Charge';
 }
 
+function finishFoxScheduleUpdate() {
+    isCurrentlyUpdatingMode = false;
+    if (!pendingAutomationEvaluation) return false;
+    pendingAutomationEvaluation = false;
+    setTimeout(() => { if (hasEnabledLocalAutomation()) evaluateLocalAutomations(null, true); }, 0);
+    return true;
+}
+
 async function pushGroupsToFoxESS(groups, maxAttempts = 3, oneOff = null, rollingBoundary = null) {
     isCurrentlyUpdatingMode = true;
     const path = '/op/v3/device/scheduler/enable';
@@ -3257,7 +3274,8 @@ async function pushGroupsToFoxESS(groups, maxAttempts = 3, oneOff = null, rollin
                 piOneOffState = await requestPiOneOffCharge({ action: 'track', revision: oneOff.revision }, true);
             }
             const currentGroups = await fetchFoxSchedules({ refreshMode: false, freshSchedule: true });
-            if (scheduleFingerprint(currentGroups) === scheduleFingerprint(activeGroups)) {
+            foxWriteNeedsReadback = false;
+            if (foxSchedulesBehaveEquivalent(currentGroups, activeGroups)) {
                 return { groups: activeGroups, droppedCount };
             }
         }
@@ -3269,6 +3287,7 @@ async function pushGroupsToFoxESS(groups, maxAttempts = 3, oneOff = null, rollin
 
         let lastError = null;
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            if (window.automationControl?.isPaused()) throw new Error('Automation is paused.');
             if (rollingBoundary && Date.now() >= rollingBoundary) {
                 pendingAutomationEvaluation = true;
                 throw new Error('A schedule period ended. Reconciliation queued.');
@@ -3283,19 +3302,34 @@ async function pushGroupsToFoxESS(groups, maxAttempts = 3, oneOff = null, rollin
                 if (piOneOffPlan()?.key !== oneOff.key) throw new Error('The one-off window changed. Reconciliation queued.');
             }
             try {
+                let current;
+                if (foxWriteNeedsReadback) {
+                    current = await fetchFoxSchedules({ refreshMode: false, freshSchedule: true });
+                    foxWriteNeedsReadback = false;
+                }
+                // A pause or resume during the readback can invalidate this plan.
+                if (window.automationControl?.isPaused() || automationResumePending || pendingAutomationEvaluation) {
+                    throw new Error('Automation state changed. Reconciliation queued.');
+                }
+                if (current && foxSchedulesBehaveEquivalent(current, activeGroups)) return { groups: activeGroups, droppedCount };
                 incrementFoxApi();
+                foxWriteNeedsReadback = true;
                 const data = await fetchJson(globalGasUrl, { method: 'POST', body: JSON.stringify(payload) });
                 if (data.errno !== 0) {
+                    if (Number.isFinite(Number(data.errno))) foxWriteNeedsReadback = false;
                     throw Object.assign(new Error(data.msg || `FoxESS API error ${data.errno}`),
                         { rateLimited: isFoxRateLimitBody(data) });
                 }
 
-                const workerReadback = window.linuxRuntime && window.linuxRole === 'worker';
                 const refreshedGroups = await fetchFoxSchedules({
-                    expectedGroups: activeGroups, attempts: 4, freshSchedule: Boolean(oneOff) || workerReadback
+                    expectedGroups: activeGroups, attempts: 4, refreshMode: false, freshSchedule: true
                 });
-                if (scheduleFingerprint(refreshedGroups) !== scheduleFingerprint(activeGroups)) {
+                if (!foxSchedulesBehaveEquivalent(refreshedGroups, activeGroups)) {
                     throw new Error('FoxESS did not confirm the updated schedules');
+                }
+                foxWriteNeedsReadback = false;
+                if (window.automationControl?.isPaused() || automationResumePending || pendingAutomationEvaluation) {
+                    throw new Error('Automation state changed. Reconciliation queued.');
                 }
                 window.v3SyncRetryCount = 0;
                 return { groups: activeGroups, droppedCount };
@@ -3303,7 +3337,8 @@ async function pushGroupsToFoxESS(groups, maxAttempts = 3, oneOff = null, rollin
                 lastError = error;
                 window.v3SyncRetryCount = attempt;
                 console.warn(`FoxESS schedule sync failed (attempt ${attempt}/${maxAttempts})`, error);
-                if (error?.rateLimited === true || foxRateLimitActive()) break;
+                if (error?.rateLimited === true || foxRateLimitActive() || window.automationControl?.isPaused()
+                    || automationResumePending || pendingAutomationEvaluation) break;
                 if (attempt < maxAttempts) await wait(FOX_WRITE_RETRY_BASE_MS * attempt);
             }
         }
@@ -3311,13 +3346,7 @@ async function pushGroupsToFoxESS(groups, maxAttempts = 3, oneOff = null, rollin
         window.v3SyncRetryCount = 0;
         throw lastError || new Error('FoxESS schedule synchronization failed');
     } finally {
-        isCurrentlyUpdatingMode = false;
-        if (pendingAutomationEvaluation) {
-            pendingAutomationEvaluation = false;
-            setTimeout(() => {
-                if (hasEnabledLocalAutomation()) evaluateLocalAutomations(null, true);
-            }, 0);
-        }
+        finishFoxScheduleUpdate();
     }
 }
 
@@ -3412,6 +3441,7 @@ async function evaluateLocalAutomations(btn = null, isStartup = false, oneOffOnl
         pendingAutomationEvaluation = true;
         return false;
     }
+    if (automationResumePending && !automationDispatchAt) return false;
     const oneOff = piOneOffPlan();
     if (oneOffOnly && !oneOff) return false;
     if (oneOff) {
@@ -3574,49 +3604,38 @@ async function evaluateLocalAutomations(btn = null, isStartup = false, oneOffOnl
     // may merge adjacent periods with identical mode/SOC values.
     window.lastAutomationGroups = groups.map(group => ({ ...group, extraParam: { ...group.extraParam } }));
 
-    // If running on startup, check if schedules already match to avoid redundant API hits
-    if (isStartup && window.activeFoxGroups && (!oneOff || oneOff.key === piOneOffConfirmedKey)) {
-        if (expected === scheduleFingerprint(window.activeFoxGroups) && groups.length <= 5) {
-            if (oneOff && ['confirmed', 'disabled'].includes(window.linuxDispatchSnapshot?.status)
-                && scheduleFingerprint(groups) === scheduleFingerprint(window.activeFoxGroups)) return true;
-            try {
-                if (!rollingPlan || confirmedRollingFingerprint !== expected) {
-                    await fetchFoxSchedules({
-                        expectedGroups: groups, attempts: 1,
-                        freshSchedule: Boolean(oneOff) || Boolean(rollingPlan && window.linuxRole === 'worker')
-                    });
-                }
-            } catch {
-                // The cached schedule is no longer authoritative. Rewrite and verify below.
-                return evaluateLocalAutomations(btn, false);
-            }
-            console.log("Startup Check: FoxESS freshly confirmed the automation schedules.");
-            await showConfirmation(groups);
-            return true;
-        }
-    }
-
-    // Skip the write when the stored periods already apply the same settings.
-    // A Smart Dispatch inside a weekly period then needs no call at all.
-    if (!rollingPlan && !oneOff && groups.length <= 5) {
-        const readIsFresh = window.lastFoxScheduleReadAt
-            && Date.now() - window.lastFoxScheduleReadAt <= Math.max(600, foxRefreshInterval) * 1000;
-        let equivalent = readIsFresh && foxSchedulesBehaveEquivalent(window.activeFoxGroups, groups);
-        if (!equivalent) {
-            try { await fetchFoxSchedules({ refreshMode: false, attempts: 1 }); }
-            catch { /* The stored schedule is unknown. Write and confirm below. */ }
-            equivalent = foxSchedulesBehaveEquivalent(window.activeFoxGroups, groups);
-        }
-        if (equivalent) {
-            console.log('FoxESS reuse: the stored periods already apply the same settings.');
-            await showConfirmation(groups);
-            return true;
-        }
-    }
-
     try {
-        const result = await pushGroupsToFoxESS(groups, 3, oneOff, rollingPlan?.boundary);
-        if (oneOff) {
+        const canReuse = groups.length <= 5 && (!oneOff || (isStartup && oneOff.key === piOneOffConfirmedKey));
+        const lastRead = Number(window.lastFoxScheduleReadAt) || 0;
+        const recentRead = lastRead > 0 && Date.now() - lastRead <= Math.max(600, foxRefreshInterval) * 1000;
+        const cachedMatch = canReuse && Array.isArray(window.activeFoxGroups)
+            && foxSchedulesBehaveEquivalent(window.activeFoxGroups, groups);
+        const needsFreshRead = automationResumePending || (canReuse && (!recentRead
+            || (cachedMatch && rollingPlan && confirmedRollingFingerprint !== expected)));
+        let current = window.activeFoxGroups;
+        if (needsFreshRead) {
+            let queued;
+            isCurrentlyUpdatingMode = true;
+            try {
+                current = await fetchFoxSchedules({ refreshMode: false, freshSchedule: true });
+            } finally {
+                queued = finishFoxScheduleUpdate();
+            }
+            if (queued || (automationResumePending && !automationDispatchAt)) {
+                resetAutomationApplyButton(btn);
+                return false;
+            }
+            automationResumePending = false;
+            foxWriteNeedsReadback = false;
+        }
+        if (window.automationControl?.isPaused()) {
+            resetAutomationApplyButton(btn);
+            return false;
+        }
+        const equivalent = canReuse && !foxWriteNeedsReadback && Array.isArray(current)
+            && foxSchedulesBehaveEquivalent(current, groups);
+        const result = equivalent ? { groups, droppedCount: 0 } : await pushGroupsToFoxESS(groups, 3, oneOff, rollingPlan?.boundary);
+        if (oneOff && !equivalent) {
             if (!oneOff.active.length) {
                 piOneOffState = await requestPiOneOffCharge({ action: 'settled', revision: oneOff.revision }, true);
             } else {
@@ -3714,9 +3733,10 @@ async function setV3Schedule(mode) {
         
         const refreshedGroups = await fetchFoxSchedules({
             expectedGroups: payload.body.groups,
-            attempts: 4
+            attempts: 4,
+            manual: true
         }); // Wait for FoxESS propagation before redrawing the list
-        if (scheduleFingerprint(refreshedGroups) !== scheduleFingerprint(payload.body.groups)) {
+        if (scheduleFingerprint(refreshedGroups, true) !== scheduleFingerprint(payload.body.groups, true)) {
             throw new Error('FoxESS did not confirm the manual schedule');
         }
         successDiv.innerHTML = `✅ <strong>Success!</strong> Forced ${escapeHtml(mode)} from ${escapeHtml(document.getElementById('v3-start').value)} to ${escapeHtml(document.getElementById('v3-end').value)}`;
@@ -3977,7 +3997,13 @@ window.addEventListener('automation-resumed', () => {
     confirmedRollingFingerprint = null;
     piOneOffConfirmedKey = null;
     if ((!window.linuxRuntime || window.linuxRole === 'worker') && globalFoxSN && globalGasUrl) {
-        void (async () => { await fetchFoxSchedules(); await initDashboard(true); })()
+        automationResumePending = true;
+        automationResumeRevision++;
+        window.lastFoxScheduleReadAt = 0;
+        void (async () => {
+            await dashboardRefreshPromise;
+            await initDashboard(true);
+        })()
             .catch(error => console.warn('Automation resume refresh failed; the next normal check will retry.', error));
     }
 });

@@ -33,6 +33,7 @@ const utilities = new Function(`
   ${extractFunction('getEffectiveFoxWorkMode')}
   ${extractFunction('getScheduleCutoffMode')}
   ${extractFunction('reportsBackupCutoff')}
+  ${extractFunction('foxScheduleSettingsKey')}
   ${extractFunction('scheduleFingerprint')}
   ${extractFunction('prepareFoxSchedulePayload')}
   ${extractFunction('getActiveAgreement')}
@@ -456,7 +457,7 @@ assert.match(source, /getElementById\('exportPriceChart'\)/, 'The export tariff 
 assert.match(source, /window\.linuxRole === 'worker'/, 'Only the Raspberry Pi worker may run unattended actions');
 assert.match(source, /if \(!btn && !canRunAutomaticActions\(\)\) return false/, 'LAN dashboards must not duplicate unattended schedule writes');
 assert.match(source, /if \(isCurrentlyUpdatingMode\) \{[\s\S]*?pendingAutomationEvaluation = true;/, 'A dispatch refresh during a FoxESS write must queue the newest automation schedule');
-assert.match(source, /if \(pendingAutomationEvaluation\) \{[\s\S]*?evaluateLocalAutomations\(null, true\)/, 'A queued automation schedule must run as soon as the current FoxESS write completes');
+assert.match(extractFunction('finishFoxScheduleUpdate'), /setTimeout\([\s\S]*?evaluateLocalAutomations\(null, true\)/, 'A queued automation schedule must run as soon as the current FoxESS write completes');
 assert.match(source, /gasUrl: '\/api\/foxess'/, 'Raspberry Pi credentials must use the local FoxESS relay');
 assert.match(source, /scheduleFetchButton\.style\.display = hideManualFetch \? 'none' : ''/, 'Live WS must hide the redundant scheduler Fetch Now button');
 assert.match(source, /async function setLiveWsPolicy\(policy\)/, 'The Mobile and LAN dashboard must support all three Live WS policies');

@@ -37,7 +37,7 @@
           }
           return result;
         }
-        const fresh = payload.readback === true && target.endsWith('/scheduler/get');
+        const fresh = (payload.readback === true || payload.freshSchedule === true) && target.endsWith('/scheduler/get');
         return foxess.run(JSON.stringify([foxRevision, target, payload.body, fresh ? ++verification : 0]), operation,
           { ttl: fresh ? 0 : Math.max(600, foxRefreshInterval) * 1000, errorTtl: fresh ? 0 : 600_000 });
       }
