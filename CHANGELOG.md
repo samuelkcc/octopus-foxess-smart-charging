@@ -10,7 +10,11 @@ The Pi dashboard reuses published telemetry instead of asking for a second copy.
 ESP32 rules now reject a FoxESS refresh below 600 seconds, and a stored shorter value is raised.
 Mock tests cover the browser cadence floors, the shared read budget, and the ESP32 refresh floor.
 A live Pi counted three outbound FoxESS calls in ten minutes before this change.
-ESP32 firmware publication and measured inverter behaviour remain unverified.
+ESP32 firmware release `esp32-2.8.2` installed over Wi-Fi on the local ESP32-S3.
+That device reported 2.7.1 before the update and 2.8.2 after it, and kept its settings and paused state.
+The firmware was compiled by GitHub Actions with ESP-IDF v5.5.2, and the published digest matched the OTA record.
+The ESP32 firmware build now fetches the native test sources, and uploads the binary before the deploy site build.
+Measured inverter behaviour and one full FoxESS allowance day remain unverified.
 
 # 2.8.1 — 11 December 2026
 

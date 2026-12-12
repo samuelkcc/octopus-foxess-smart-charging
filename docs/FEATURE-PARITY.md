@@ -12,8 +12,13 @@ The Pi 5 ran DEV build `4f4e666` first, then moved to release `v2.8.2` through `
 The service health reply then reported version 2.8.2, with one FoxESS call counted for the new day.
 No error 40404 followed that update, and all three services stayed active.
 A ten minute sample on the DEV build counted three outbound FoxESS calls.
-The ESP32 on the local network runs firmware 2.7.1 with a 600 second refresh, so it did not show the Pi polling fault.
-ESP32 firmware release, one full allowance day, and measured charge windows remain unverified.
+A later Pi sample counted eight outbound FoxESS calls in 24 minutes after the release install.
+Release `esp32-2.8.2` carries the CI built binary, the OTA record, the deploy archive, notices and checksums.
+GitHub Actions compiled that firmware with ESP-IDF v5.5.2, and the published digest matched the frozen record.
+The local ESP32 moved from firmware 2.7.1 to 2.8.2 over Wi-Fi through its own Dashboard update control.
+The update check then reported 2.8.2 installed and 2.8.2 on GitHub, with settings and Pause preserved.
+That ESP32 keeps a 600 second FoxESS refresh, so it did not show the Pi polling fault.
+One full allowance day and measured charge windows remain unverified.
 
 # 2.8.1 FoxESS call budget review
 
