@@ -42,7 +42,8 @@ jobs:
             name="SmartCharging-ESP32-Web-Deploy-$esp_version.zip"
             gh release download "esp32-$esp_version" --pattern "$name" --dir .build
             gh release download "esp32-$esp_version" --pattern SHA256SUMS.txt --output .build/esp32-pages.sha
-            (cd .build && grep -F "  $name" esp32-pages.sha | sha256sum -c -)
+            # Older release checksum files separate the name with extra spaces, so normalize before verify.
+            (cd .build && grep -F "$name" esp32-pages.sha | sed -E 's/^([0-9a-f]{64}) +/\1  /' | sha256sum -c -)
             unzip -q ".build/$name" -d dist
             cmp dist/esp32-deploy/firmware/ota.json esp32/ota-release.json
           fi
