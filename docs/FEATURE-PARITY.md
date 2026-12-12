@@ -12,6 +12,16 @@ That test also checks the visible panel counter and the visibility event wiring 
 Browser checks used a 1280 by 720 window, with one and with two visible rule panels.
 Both cases show one scroll bar, no clipped panel and no overlapping hidden-panel note.
 Narrow window widths are covered by test only. Small screen devices are not covered here.
+The live Pi dashboard was measured at 1280 by 720 and matched the fixture result.
+Release `v2.8.3` uses commit `c5deb25`. The release workflow published nine assets, and the Pages build completed.
+The Pi 5 moved from release 2.8.2 to 2.8.3 with `sudo octopus-foxess-update`, and `/api/health` then reported 2.8.3.
+Release `esp32-2.8.3` carries the CI built binary, the frozen OTA record, the deploy archive, notices and checksums.
+The local ESP32-S3 moved from 2.8.2 to 2.8.3 over Wi-Fi, and the device verified the published size and SHA-256.
+That board kept its paused state, its saved rules and a 600 second FoxESS telemetry interval.
+The ESP32 Automations page then showed two rule panels at natural height inside one scroll region.
+The Pages build failed once for a pinned older ESP32 release, because its checksum file used extra spaces.
+The workflow now normalizes that separator before verification.
+Physical inverter behaviour and a full FoxESS allowance day remain outside this change.
 
 # 2.8.2 FoxESS call cadence review
 

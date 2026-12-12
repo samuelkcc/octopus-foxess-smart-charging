@@ -11,7 +11,13 @@ The ESP32 dashboard uses the same grid behaviour.
 Pi, Web, Windows Portable and macOS carry the change, because all four build from the same interface style sheet.
 A new layout test reads the style sheets and checks cascade order, so a later rule cannot clip the panels again.
 A 1280 by 720 window was checked with one and with two visible rule panels.
+The live Pi dashboard was checked at 1280 by 720 after the update.
 Narrower window widths were checked by test only, not in a browser.
+Release `v2.8.3` carries the Pi archive, the Web file, the Windows and macOS installers and the update scripts.
+The Pi 5 moved from 2.8.2 to 2.8.3 with `sudo octopus-foxess-update`, and `/api/health` then reported 2.8.3.
+Firmware release `esp32-2.8.3` carries the CI built binary, the OTA record, the deploy archive, notices and checksums.
+The local ESP32-S3 moved from 2.8.2 to 2.8.3 over Wi-Fi and kept its paused state.
+The Pages build now accepts release checksum files that separate the file name with extra spaces.
 
 # 2.8.2 — 12 December 2026
 
