@@ -70,7 +70,6 @@ jobs:
           name: esp32-firmware-build
           path: .build/esp32-firmware
       # The firmware job already ran the full suite, including the POSIX service checks.
-      - run: npm run build:dev
       - run: npm run test:esp32-setup
       - run: node scripts/build-esp32-setup.mjs --${{ matrix.target }}
       - uses: actions/upload-artifact@v4

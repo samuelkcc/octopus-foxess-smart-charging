@@ -11,6 +11,8 @@ The Windows test loader uses a file URL for the mock module.
 The earlier Windows run stopped at `ERR_UNSUPPORTED_ESM_URL_SCHEME`, before the mock service opened a socket.
 The full suite runs before ESP32 firmware compilation.
 The Windows and macOS setup jobs test the setup app before packaging it.
+The setup jobs use the firmware artifact and the USB setup sources.
+The first packaging run stopped because a desktop step expected a separate dashboard build.
 Mock tests check these changes.
 Separate Pi and Web mock sign-ins passed in Chrome, with the required control IDs present once.
 At 1280 pixels, the Automations page used one scroll area with one or two visible panels.
