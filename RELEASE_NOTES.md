@@ -1,3 +1,19 @@
+# 2.8.3 — Automations page scroll fix
+
+The Automations page now scrolls as one page, so long rule lists are no longer cut off inside a panel.
+Rule panels no longer stretch to fill empty space, and their fields stay together.
+A hidden rule panel no longer leaves an empty column, and its note stays a compact bar.
+Windows narrower than 1101 pixels show one rule column, so form fields stay readable.
+The Pi, Web, Windows Portable, macOS and ESP32 dashboard all carry this change.
+**Rolling 24-hour schedule** is present on every edition. Each device saves its own switch setting.
+Open **Automations** and read **Rolling 24-hour schedule** to change it.
+Update an installed Pi with `sudo octopus-foxess-update`. The Pi downloads the latest release archive.
+The ESP32 needs firmware release `esp32-2.8.3`. Use **Settings** under **ESP32 firmware update**.
+Tests check the style cascade. Manual browser checks used a 1280 by 720 window.
+
+See the [full change log](https://github.com/samuelkcc/octopus-foxess-smart-charging/blob/main/CHANGELOG.md) for every change.
+[Report problems on GitHub](https://github.com/samuelkcc/octopus-foxess-smart-charging/issues).
+
 # 2.8.2 — FoxESS call cadence on Web, Windows and ESP32
 
 The Web edition now keeps FoxESS queries one second apart and writes two seconds apart.

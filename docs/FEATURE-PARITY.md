@@ -1,3 +1,18 @@
+# 2.8.3 Automations page scroll review
+
+The desktop Automations page scrolls as one region, so a long rule list is never clipped inside a panel.
+Grid rows follow panel height, which removes the stretched empty panel space.
+A hidden rule panel no longer leaves an empty column, and its note stays a compact bar.
+Narrow desktop windows stack the rule panels in one column.
+Pi, Web, Windows Portable and macOS build the same Automations view from `dev/ui.css` and `dev/views.js`.
+The ESP32 dashboard bundles both files, so its rule grid now matches that behaviour.
+**Rolling 24-hour schedule** exists on every edition. Each device stores its own switch state, so a device can show it as Off.
+`scripts/test-rules-scroll.mjs` parses the style sheets and compares cascade order for the panel and grid rules.
+That test also checks the visible panel counter and the visibility event wiring between `src/app.js` and `dev/views.js`.
+Browser checks used a 1280 by 720 window, with one and with two visible rule panels.
+Both cases show one scroll bar, no clipped panel and no overlapping hidden-panel note.
+Narrow window widths are covered by test only. Small screen devices are not covered here.
+
 # 2.8.2 FoxESS call cadence review
 
 Pi, Windows Portable and macOS run one service, so one budget covers all three.

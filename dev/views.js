@@ -330,6 +330,14 @@ window.installSharedConnections = ({grid,account,service,worker,extras=[]}) => {
   const dischargeActions=make('div','next-actions');dischargeActions.append(byId('btn-save-discharge'));
   discharging.append(dischargeBody,dischargeActions);rules.append(discharging);
   for(const node of [charging,discharging,programmed]) {const hint=make('p','dev-hidden-panel-hint','This panel is hidden. Show it in Settings → Visible panels.');node.after(hint);}
+  // A hidden panel would otherwise leave an empty grid track, so each grid records its visible panel count.
+  const markVisiblePanels=()=>{
+    for(const box of document.querySelectorAll('.dev-page-grid')) {
+      box.dataset.visiblePanels=String(box.querySelectorAll(':scope > .next-panel:not(.dashboard-section-hidden)').length);
+    }
+  };
+  markVisiblePanels();
+  window.addEventListener?.('dashboard-visibility-change',markVisiblePanels);
 
   const connections=grid('connections');
   const account=adoptId('section-device-settings',panel('Account and device'));

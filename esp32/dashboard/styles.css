@@ -32,7 +32,7 @@
 .desktop-viewport #dev-shell .dev-page[data-page=overview] .dev-page-heading{padding-right:0}
 .desktop-viewport #dev-shell #esp-rules-form,.desktop-viewport #dev-shell #esp-settings-form{display:flex;flex-direction:column;flex:1;min-height:0;gap:12px}
 
-.desktop-viewport #dev-shell #esp-rules-form .next-panel{overflow:auto}
+.desktop-viewport #dev-shell #esp-rules-form .next-panel{overflow:visible}
 .desktop-viewport #dev-shell #esp-rules-form .next-panel:first-child .next-actions{margin:10px 0 0;justify-content:flex-start}
 .desktop-viewport #dev-shell #esp-rules-form .next-panel:first-child p{margin:8px 0}
 .desktop-viewport #dev-shell .esp-form-footer{position:static;margin:0;flex:none;padding:12px 16px}
@@ -45,6 +45,7 @@
 
 
 @media(max-width:1100px) and (min-width:761px){.desktop-viewport #dev-shell #esp-settings-form>.dev-page-grid{grid-template-columns:1fr 1fr;grid-template-rows:repeat(3,minmax(240px,auto))}.desktop-viewport #dev-shell #esp-settings-form [data-setting],.desktop-viewport #dev-shell #history-settings{grid-column:auto;grid-row:auto}}
+@media(max-width:1100px) and (min-width:761px){.desktop-viewport #dev-shell #esp-rules-form>.dev-page-grid{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:760px){#dev-shell #esp-login{margin:16px auto}#dev-shell .dev-app-actions{flex-wrap:wrap}.history-chart-grid{grid-template-columns:minmax(0,1fr)}#dev-shell .next-panel>.next-field{margin:16px 0}#dev-shell .esp-form-footer{position:static;margin:20px 0 0}}
 /* Keep tariff plots readable when a desktop window has limited height. */
 .desktop-viewport #dev-shell .dev-page-heading>span{display:none}
@@ -57,7 +58,8 @@
 #dev-shell .overview-schedule-row small{display:block}
 
 /* Device settings can grow; dashboard pages keep the shared viewport geometry. */
-.desktop-viewport #dev-shell #esp-rules-form>.dev-page-grid{grid-template-rows:minmax(0,1fr);overflow:hidden}
+.desktop-viewport #dev-shell #esp-rules-form>.dev-page-grid{grid-template-rows:none;grid-auto-rows:min-content;align-content:start;align-items:start;overflow:auto}
+.desktop-viewport #dev-shell #esp-rules-form>.dev-page-grid[data-visible-panels="1"]{grid-template-columns:minmax(0,min(760px,100%))}
 #dev-shell .esp-facts{font-size:var(--workspace-small,12px);margin:14px 0}
 #dev-shell .esp-service-grid{display:contents}
 #dev-shell #esp-pause-dialog .next-field{margin:20px 0}

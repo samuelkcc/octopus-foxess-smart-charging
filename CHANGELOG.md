@@ -1,3 +1,18 @@
+# 2.8.3 — 12 December 2026
+
+Fix the Automations page scroll in the desktop window layout.
+The page grid now scrolls as one region, so a long rule list is no longer clipped inside a panel.
+Grid rows follow panel height, so panels no longer stretch to fill an empty row.
+A hidden rule panel no longer leaves an empty column.
+One visible rule panel now uses one readable column, capped at 760 pixels.
+A hidden panel shows a compact note instead of a tall dashed area.
+Windows narrower than 1101 pixels stack the rule panels in one column.
+The ESP32 dashboard uses the same grid behaviour.
+Pi, Web, Windows Portable and macOS carry the change, because all four build from the same interface style sheet.
+A new layout test reads the style sheets and checks cascade order, so a later rule cannot clip the panels again.
+A 1280 by 720 window was checked with one and with two visible rule panels.
+Narrower window widths were checked by test only, not in a browser.
+
 # 2.8.2 — 12 December 2026
 
 Keep browser and desktop FoxESS calls inside the documented cadence.
