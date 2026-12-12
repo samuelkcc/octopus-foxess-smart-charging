@@ -16,11 +16,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: sh scripts/prepare-esp32-tests-ci.sh
       - run: npm run check
       - run: npm run build:dev
       - name: Build pinned ESP32-S3 N16R8 firmware
         run: sh scripts/build-esp32-firmware-ci.sh
-      - run: npm run build:esp32-deploy
       - uses: actions/upload-artifact@v4
         with:
           name: esp32-firmware-build
@@ -30,6 +30,8 @@ jobs:
             .build/esp32-firmware/partition_table/partition-table.bin
             .build/esp32-firmware/ota_data_initial.bin
           include-hidden-files: true
+      # The deploy site build needs a frozen OTA record, so it runs after the binary upload.
+      - run: npm run build:esp32-deploy
       - uses: actions/upload-artifact@v4
         with:
           name: ESP32-Deploy-Web
@@ -60,6 +62,7 @@ jobs:
         with:
           name: esp32-firmware-build
           path: .build/esp32-firmware
+      - run: sh scripts/prepare-esp32-tests-ci.sh
       - run: npm run check
       - run: npm run build:dev
       - run: node scripts/build-esp32-setup.mjs --${{ matrix.target }}
