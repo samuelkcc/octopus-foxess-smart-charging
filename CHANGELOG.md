@@ -1,4 +1,4 @@
-# 2.8.2 — 11 December 2026
+# 2.8.2 — 12 December 2026
 
 Keep browser and desktop FoxESS calls inside the documented cadence.
 The Web edition now keeps FoxESS queries one second apart and writes two seconds apart.
