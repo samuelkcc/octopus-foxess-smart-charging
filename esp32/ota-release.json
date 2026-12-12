@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "board": "ESP32-S3-N16R8",
-  "version": "2.7.1",
-  "size": 1479072,
-  "sha256": "1eb5a816ef4b604ea8d959a2a7c7cd8d64ff217bb6ac96969afa064f3a4a252d",
-  "url": "https://github.com/samuelkcc/octopus-foxess-smart-charging/releases/download/esp32-2.7.1/SmartCharging-ESP32-Firmware-2.7.1.bin"
+  "version": "2.8.2",
+  "size": 1479888,
+  "sha256": "66377d6e1702b9d9a15b8bec8790816287bba4cd8bde7e555ceb836e4e9e7e71",
+  "url": "https://github.com/samuelkcc/octopus-foxess-smart-charging/releases/download/esp32-2.8.2/SmartCharging-ESP32-Firmware-2.8.2.bin"
 }
