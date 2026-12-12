@@ -8,10 +8,27 @@ The web edition restores Apply when the existing schedule already matches.
 ESP32 uses one rate-limit pause for FoxESS error 40404 and HTTP 429.
 ESP32 spaces writes by at least two seconds.
 The Windows test loader uses a file URL for the mock module.
+The earlier Windows run stopped at `ERR_UNSUPPORTED_ESM_URL_SCHEME`, before the mock service opened a socket.
 The full suite runs before ESP32 firmware compilation.
 The Windows and macOS setup jobs test the setup app before packaging it.
 Mock tests check these changes.
+Separate Pi and Web mock sign-ins passed in Chrome, with the required control IDs present once.
+At 1280 pixels, the Automations page used one scroll area with one or two visible panels.
+At 1024 pixels, the Pi fixture stacked both panels in one column.
+The Pi 5 desktop also showed one scroll area while the ESP32 remained paused.
+GitHub Actions compiled the frozen ESP32 binary from source commit `9ff9589`.
 Measured inverter behaviour and a full FoxESS allowance day remain unverified.
+
+### Issue #3 handover
+
+[Issue #3](https://github.com/samuelkcc/octopus-foxess-smart-charging/issues/3) reports idle REST polling and FoxESS error 40404.
+The Pi and Web fixes shipped in 2.8.1 and 2.8.2.
+A Pi sample counted eight outbound calls in 24 minutes after the 2.8.2 install.
+The local counter measures app traffic. FoxESS does not supply that count to the app.
+The 2.8.3 review below records the Pi and ESP32 layout checks and their limits.
+Use mock services to verify schedule writes.
+If Pi and ESP32 share one inverter, keep the other controller paused during a live dashboard check.
+An operator Pause stops schedule writes. Monitoring can still make REST reads.
 
 # 2.8.3 Automations page scroll review
 

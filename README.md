@@ -20,7 +20,7 @@ FoxESS Force Charge prevents the home battery from discharging into the EV durin
 <a href="https://samuelkcc.github.io/octopus-foxess-smart-charging/tutorial/"><img src="docs/assets/watch-esp32-tutorial.svg" alt="Watch ESP32 tutorial" height="52"></a>
 </p>
 
-[ESP32 guide](docs/editions/ESP32.md) · [Prepare your accounts](docs/ACCOUNT-PREPARATION.md) · [Compare editions](#choose-your-setup-guide) · [Downloads](https://github.com/samuelkcc/octopus-foxess-smart-charging/releases/tag/v2.8.0)
+[ESP32 guide](docs/editions/ESP32.md) · [Prepare your accounts](docs/ACCOUNT-PREPARATION.md) · [Compare editions](#choose-your-setup-guide) · [Downloads](https://github.com/samuelkcc/octopus-foxess-smart-charging/releases/latest)
 
 </div>
 
@@ -107,7 +107,7 @@ Choose the host that fits your setup. Each column links to its own focused insta
 | Account changes | Local Account setup or USB | Native Pi Configuration | Account setup tab | Browser setup |
 | Wi-Fi and IP changes | **USB setup only** | Operating system | Operating system | Operating system |
 
-[Compare the editions](docs/USER-GUIDE.md#1-choose-an-edition) · [User guide](docs/USER-GUIDE.md) · [Downloads](https://github.com/samuelkcc/octopus-foxess-smart-charging/releases/tag/v2.8.0)
+[Compare the editions](docs/USER-GUIDE.md#1-choose-an-edition) · [User guide](docs/USER-GUIDE.md) · [Downloads](https://github.com/samuelkcc/octopus-foxess-smart-charging/releases/latest)
 
 ## Licence and acknowledgements
 
