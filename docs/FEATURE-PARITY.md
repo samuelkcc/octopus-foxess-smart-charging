@@ -6,7 +6,12 @@ One device-mode read carries the telemetry read, and both use one shared budget.
 The Pi dashboard reuses published telemetry rather than requesting a second copy.
 ESP32 rules reject a FoxESS refresh below 600 seconds, and the worker raises a stored shorter value.
 Mocks cover the browser floors, the shared read budget, and the ESP32 refresh floor.
-Source commit `ab52193` for 2.8.1 is installed on the Pi 5 as release v2.8.1 through `sudo octopus-foxess-update`.
+Release `v2.8.2` uses commit `eb73cc4`. The release workflow and the Pages build both completed.
+Nine release assets published, which includes the Pi archive and both desktop installers.
+The Pi 5 ran DEV build `4f4e666` first, then moved to release `v2.8.2` through `sudo octopus-foxess-update`.
+The service health reply then reported version 2.8.2, with one FoxESS call counted for the new day.
+No error 40404 followed that update, and all three services stayed active.
+A ten minute sample on the DEV build counted three outbound FoxESS calls.
 The ESP32 on the local network runs firmware 2.7.1 with a 600 second refresh, so it did not show the Pi polling fault.
 ESP32 firmware release, one full allowance day, and measured charge windows remain unverified.
 
